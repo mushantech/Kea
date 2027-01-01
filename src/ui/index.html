@@ -12,6 +12,7 @@
     <script defer src="format.js"></script>
     <script defer src="metrics.js"></script>
     <link rel="stylesheet" href="turns.css" />
+    <script defer src="fork.js"></script>
     <script defer src="turns.js"></script>
     <script defer src="workflow.js"></script>
     <script defer src="chat.js"></script>
@@ -19,6 +20,7 @@
     <link rel="stylesheet" href="sidebar.css" />
     <link rel="stylesheet" href="inspector.css" />
     <link rel="stylesheet" href="project-files.css" />
+    <link rel="stylesheet" href="editors.css" />
     <script defer src="sidebar.js"></script>
     <script defer src="inspector.js"></script>
     <script defer src="theme.js"></script>
@@ -62,6 +64,28 @@
           <path d="m8 5-5 5 5 5M4 10h11a6 6 0 0 1 0 12" />
         </symbol>
         <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></symbol>
+        <symbol id="i-layers" viewBox="0 0 24 24">
+          <path d="m2.5 7 9.5-4.6L21.5 7 12 11.6 2.5 7Z" fill="currentColor" fill-opacity=".13" />
+          <path d="m2.5 12 9.5 4.6 9.5-4.6M2.5 17l9.5 4.6 9.5-4.6" />
+        </symbol>
+        <symbol id="i-branch" viewBox="0 0 24 24">
+          <circle cx="6" cy="5" r="2.5" />
+          <circle cx="6" cy="19" r="2.5" />
+          <circle cx="18" cy="5" r="2.5" />
+          <path d="M6 7.5v9m12-9c0 8-12 2.5-12 9" />
+        </symbol>
+        <symbol id="i-delete" viewBox="0 0 24 24">
+          <path d="M3 6h18M9 6V3h6v3M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7" />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11" /></symbol>
+        <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7" /></symbol>
+        <symbol id="i-meter" viewBox="0 0 24 24">
+          <path d="M21 12a9 9 0 1 1-9-9v9Z" />
+          <path d="M16 3.8A9 9 0 0 1 20.2 8H16Z" fill="currentColor" fill-opacity=".2" />
+        </symbol>
+        <symbol id="i-restart" viewBox="0 0 24 24">
+          <path d="M3 4v6h6M4 10a8.5 8.5 0 1 1 2 8" />
+        </symbol>
       </defs>
     </svg>
     <div id="shade" hidden></div>
@@ -273,6 +297,9 @@
     </div>
     <dialog id="inspector" class="workspace-dialog" aria-labelledby="memoryTitle">
       <div class="heading">
+        <span class="sheet-icon"
+          ><svg aria-hidden="true"><use href="#i-layers" /></svg
+        ></span>
         <h2 id="memoryTitle">Conversation context</h2>
         <button id="closeMemory" aria-label="Close context">
           <svg><use href="#i-close" /></svg>
@@ -282,7 +309,12 @@
         <button id="working" aria-pressed="true">Working context</button>
         <button id="original" aria-pressed="false">Original record</button>
       </div>
-      <div id="memoryStatus" role="status"></div>
+      <div class="context-actions">
+        <div id="memoryStatus" role="status"></div>
+        <button id="inspectorEdit" hidden>
+          <svg aria-hidden="true"><use href="#i-compose" /></svg> Edit
+        </button>
+      </div>
       <div id="memoryBody" tabindex="0"></div>
     </dialog>
     <dialog id="menu" class="workspace-dialog" aria-labelledby="title">
@@ -311,18 +343,116 @@
         <svg><use href="#i-archive" /></svg>Archive
       </button>
     </dialog>
-    <dialog id="editor" class="workspace-dialog modal" aria-labelledby="editorTitle">
-      <form id="editForm">
+    <dialog
+      id="turnEditor"
+      class="sheet"
+      aria-labelledby="turnTitle"
+      aria-describedby="turnExplanation"
+    >
+      <header class="sheet-head">
+        <span class="sheet-icon"
+          ><svg aria-hidden="true"><use href="#i-compose" /></svg
+        ></span>
+        <h2 id="turnTitle">Edit message</h2>
+        <button type="button" id="turnClose" class="sheet-close" aria-label="Close">
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+      <div class="sheet-body">
+        <p id="turnExplanation" class="sheet-intro">
+          Kea will reply again from here. Earlier versions stay in Original record.
+        </p>
+        <div class="writing-area">
+          <textarea
+            id="turnText"
+            rows="5"
+            aria-label="Revised message"
+            placeholder="Write your revised message…"
+          ></textarea>
+          <div class="writing-tools">
+            <span class="key-hint"><kbd>Shift</kbd><kbd>Enter</kbd> New line</span>
+            <button id="turnReset" class="small-action">
+              <svg aria-hidden="true"><use href="#i-restart" /></svg>Reset
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="sheet-status" id="turnStatus" role="status"></div>
+      <footer class="sheet-footer">
+        <button type="button" id="turnCancel">Cancel</button>
+        <button type="button" id="turnReview" class="quiet" hidden>Review changes</button>
+        <button type="button" id="turnApply" class="primary">
+          Save &amp; send <svg aria-hidden="true"><use href="#i-arrow-up" /></svg>
+        </button>
+      </footer>
+    </dialog>
+    <dialog id="forkEditor" class="sheet" aria-labelledby="forkTitle" aria-describedby="forkInfo">
+      <header class="sheet-head">
+        <span class="sheet-icon"
+          ><svg aria-hidden="true"><use href="#i-branch" /></svg
+        ></span>
+        <h2 id="forkTitle">Fork chat</h2>
+        <button type="button" id="forkClose" class="sheet-close" aria-label="Close">
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+      <form id="forkForm">
+        <div class="sheet-body">
+          <p id="forkInfo" class="sheet-intro">
+            Continue from this point in a new chat. The original stays intact.
+          </p>
+          <div class="branch-path">
+            <div class="branch-origin">
+              <span class="field-label" id="forkSource"></span>
+              <p id="forkPoint"></p>
+            </div>
+            <div class="branch-name">
+              <label class="field-label" for="forkName">New chat name</label>
+              <input id="forkName" type="text" maxlength="100" autocomplete="off" />
+            </div>
+          </div>
+          <div class="project-note">
+            <svg aria-hidden="true"><use href="#i-folder" /></svg><span id="forkLocation"></span>
+          </div>
+        </div>
+        <div class="sheet-status" id="forkStatus" role="status"></div>
+        <footer class="sheet-footer">
+          <button id="forkCancel" type="button">Cancel</button>
+          <button id="forkSubmit" type="submit" class="primary">
+            <svg aria-hidden="true"><use href="#i-branch" /></svg><span>Create fork</span>
+          </button>
+        </footer>
+      </form>
+    </dialog>
+    <dialog id="editor" class="sheet" aria-labelledby="editorTitle">
+      <header class="sheet-head">
+        <span class="sheet-icon"
+          ><svg aria-hidden="true"><use href="#i-compose" /></svg
+        ></span>
         <h2 id="editorTitle">Rename chat</h2>
-        <input required id="name" maxlength="100" aria-label="Chat title" autocomplete="off" />
-        <p id="editError" class="error" role="alert" hidden></p>
-        <footer>
-          <button id="cancel" type="button">Cancel</button><button type="submit">Save</button>
+        <button type="button" id="renameClose" class="sheet-close" aria-label="Close">
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+      <form id="editForm">
+        <div class="sheet-body">
+          <label class="field-label" for="name">Chat name</label>
+          <input required id="name" maxlength="100" aria-label="Chat title" autocomplete="off" />
+        </div>
+        <div id="editError" class="sheet-status" role="alert" hidden></div>
+        <footer class="sheet-footer">
+          <button id="cancel" type="button">Cancel</button
+          ><button class="primary" type="submit">
+            <svg aria-hidden="true"><use href="#i-check" /></svg>Save
+          </button>
         </footer>
       </form>
     </dialog>
     <dialog id="archived" class="workspace-dialog modal" aria-labelledby="archiveTitle">
       <div class="heading">
+        <span class="sheet-icon"
+          ><svg aria-hidden="true"><use href="#i-archive" /></svg
+        ></span>
         <h2 id="archiveTitle">Archived chats</h2>
         <button id="dismiss" aria-label="Close">
           <svg><use href="#i-close" /></svg>
@@ -331,43 +461,87 @@
       <div id="old"></div>
     </dialog>
     <div id="notice" role="status" hidden></div>
-    <dialog id="meter-dialog" aria-labelledby="meter-title">
-      <form method="dialog">
-        <strong id="meter-title">Context usage</strong>
-        <p id="meter-info"></p>
-        <label
-          >Window for this display only
-          <input type="number" min="1" required id="limit" value="1000000"
-        /></label>
-        <footer>
-          <button type="button" id="editMemory">Edit context</button
-          ><button type="button" id="meter-context">View working context</button
-          ><button>Done</button>
-        </footer>
-      </form>
-    </dialog>
-    <dialog id="redirect" aria-labelledby="redirectTitle">
-      <strong id="redirectTitle">Stop and restart?</strong>
-      <p>
-        This stops the current reply and resends your request with the guidance below. Actions
-        already taken won’t be undone and may repeat.
-      </p>
-      <div id="guidance"></div>
-      <footer>
-        <button id="cancelRestart">Cancel</button><button id="restart">Stop &amp; restart</button>
+    <dialog id="meter-dialog" class="sheet" aria-labelledby="meter-title">
+      <header class="sheet-head">
+        <span class="sheet-icon"
+          ><svg aria-hidden="true"><use href="#i-meter" /></svg
+        ></span>
+        <h2 id="meter-title">Context usage</h2>
+        <button type="button" id="meterClose" class="sheet-close" aria-label="Close">
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+      <div class="sheet-body">
+        <div class="usage-numbers">
+          <strong id="usageCount"></strong>
+          <span id="usageTotal"></span>
+          <span id="usageRatio"></span>
+        </div>
+        <progress id="usageBar" max="100" value="0" aria-label="Context used"></progress>
+        <p class="sheet-intro" id="meter-info"></p>
+        <div id="windowOverride">
+          <label for="limit" class="field-label">Window for this display only</label>
+          <input type="number" min="1" required id="limit" value="1000000" />
+        </div>
+      </div>
+      <footer class="sheet-footer">
+        <button id="meter-context" type="button">View context</button>
+        <button id="editMemory" type="button" class="primary">
+          <svg aria-hidden="true"><use href="#i-compose" /></svg>Edit context
+        </button>
       </footer>
     </dialog>
-    <dialog id="memory" aria-labelledby="editMemoryTitle">
-      <strong id="editMemoryTitle">Edit working context</strong>
-      <p>
-        Changes affect future replies only. Edited exchanges become notes, not original messages.
-        The transcript stays intact.
+    <dialog id="redirect" class="sheet" aria-labelledby="redirectTitle">
+      <header class="sheet-head">
+        <span class="sheet-icon"
+          ><svg aria-hidden="true"><use href="#i-restart" /></svg
+        ></span>
+        <h2 id="redirectTitle">Stop and restart?</h2>
+        <button type="button" id="restartClose" class="sheet-close" aria-label="Close">
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+      <div class="sheet-body">
+        <p class="sheet-intro">
+          Kea will stop this reply and retry with your guidance. Earlier actions may run again.
+        </p>
+        <div id="guidance"></div>
+      </div>
+      <footer class="sheet-footer">
+        <button id="cancelRestart">Cancel</button
+        ><button id="restart" class="primary">
+          <svg aria-hidden="true"><use href="#i-restart" /></svg>Stop &amp; restart
+        </button>
+      </footer>
+    </dialog>
+    <dialog
+      id="memory"
+      class="sheet"
+      aria-labelledby="editMemoryTitle"
+      aria-describedby="memoryHelp"
+    >
+      <header class="sheet-head">
+        <span class="sheet-icon"
+          ><svg aria-hidden="true"><use href="#i-layers" /></svg
+        ></span>
+        <h2 id="editMemoryTitle">Edit context</h2>
+        <button type="button" id="memoryClose" class="sheet-close" aria-label="Close">
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+      <p class="sheet-intro" id="memoryHelp">
+        Changes guide future replies. Edits are saved as notes in working context.
       </p>
-      <div id="blocks"></div>
-      <div id="editMemoryStatus" role="status"></div>
-      <footer>
-        <button id="newNote">+ Note</button><button id="discard">Cancel</button
-        ><button id="saveMemory">Save context</button>
+      <div id="blocks" class="sheet-body"></div>
+      <div id="editMemoryStatus" class="sheet-status" role="status"></div>
+      <footer class="sheet-footer">
+        <button id="newNote" class="quiet" aria-label="Add note">
+          <svg aria-hidden="true"><use href="#i-plus" /></svg><span>Add note</span>
+        </button>
+        <button id="discard">Cancel</button>
+        <button id="saveMemory" class="primary">
+          <svg aria-hidden="true"><use href="#i-check" /></svg>Save context
+        </button>
       </footer>
     </dialog>
   </body>

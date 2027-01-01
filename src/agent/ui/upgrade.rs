@@ -1,4 +1,4 @@
-//! Only migrate known, unmodified 0.2 and 0.3 sources. A customized
+//! Only migrate known, unmodified 0.2, 0.3 and 0.4.0 sources. A customized
 //! workspace can use the bridge separately or run with --builtin.
 use super::{FILES, builtin, open_asset};
 use crate::{error::Result, storage};
@@ -11,23 +11,40 @@ fn previous(name: &str) -> &'static [&'static str] {
         "API.md" => &[
             "46bbd90d2d115287e8123edf885bd6a7b62e037bf684fae7102ee3cd6129de10",
             "472965a542f46b4171469e15e72e282385289b3abab026116cb7f4e61cba6bb5",
+            "89c22919cfac322ed6ccfc4a8926a8dd6ec937e3361e4ce28193c38e8e7ff780",
         ],
         "bridge.js" => &[
             "fa8d616491be9e73f57d7153aeabd3b2dfcf2b166e2e7d5bcef5021d8281fccf",
             "a465bc54c387d916febec7b2fde34ec277c879b575e4e840d2d7d68b76266f7c",
-        ],
-        "index.html" => &[
-            "3f53f73e5c02be6b6526830d6a6edcad58e65d33b45c5f80ce25a4a34dca4357",
-            "e7797855ab8475d34d72583231da97c2f1cb532beed1e5d8440f8b8938db49b5",
         ],
         "chat.js" => &[
             "20b22a5e7183798ad58dd23d236342291abe7c1fdf6de9987f9d46234f9a4e5c",
             "be3a9b29460dc67e1a8f100f2731124ed74ca03d4fc6c754bd7fd4ef77a4b1d4",
         ],
         "format.js" => &["e1499908ff9c5b8927a0c9cb384bb1e6d6eca7ca2bdf44941b00608e6e67a423"],
-        "style.css" => &["4c6c544dd530039161ca66edbf3fd996a59b5f5f7e57e8a9e3ff6a5c09169d14"],
-        "turns.js" => &["22cc4b4507bef1f199e4b60361a53a060733508bc2f155aeecc70769a169e5de"],
-        "turns.css" => &["cb2cea2bbd6d28cc02a7b99bd8681063569152ed3d7ecfe29a8613a11e469ae5"],
+        "index.html" => &[
+            "3f53f73e5c02be6b6526830d6a6edcad58e65d33b45c5f80ce25a4a34dca4357",
+            "e7797855ab8475d34d72583231da97c2f1cb532beed1e5d8440f8b8938db49b5",
+            "604ac377738982b384549c700acd39f2696938e0d0149f3a8a39c3e7adeb0a2b",
+        ],
+        "inspector.js" => &["d2738243b861de6c7deb2f12cee2ce1d8b03c448bab0c574f79702469923a00f"],
+        "metrics.js" => &["565faae3e53023e864715cd45c1995fb615cf00437582b4684a4a12f68c49f3f"],
+        "sidebar.css" => &["07776b5b87b50855884edf680e92c80ee1f2ba5fc81ce936a4e82ffacf2ecfed"],
+        "sidebar.js" => &["7c4927dc9de84c57eb12f24dde59ab6c0a328e5971d974b9612eddac564d9599"],
+        "style.css" => &[
+            "4c6c544dd530039161ca66edbf3fd996a59b5f5f7e57e8a9e3ff6a5c09169d14",
+            "c4c191325dd87fe9aa54ac6fd381dc88fc853542f0261fecddbae2d1900dfdb5",
+        ],
+        "turns.css" => &[
+            "cb2cea2bbd6d28cc02a7b99bd8681063569152ed3d7ecfe29a8613a11e469ae5",
+            "10085a1e9d72b37c7a114a501cf6507395aa71727bbba88ab5215993dbc92cdb",
+        ],
+        "turns.js" => &[
+            "22cc4b4507bef1f199e4b60361a53a060733508bc2f155aeecc70769a169e5de",
+            "ff1ba7f62a3cebad59eb6b96e27fe2e3d4e213696c5548f319fd33853a475524",
+        ],
+        "workflow.js" => &["3607695ea321d9cb3a5b4ca2c1f428a1b29705879de10556f73b992725e79b4a"],
+        "workspace.css" => &["803b16985a05a088ec408f9632d907d53adbe30e78282744bbe796a5284cf9ff"],
         _ => &[],
     }
 }
@@ -47,7 +64,7 @@ fn source(root: &Path, name: &str, body: &str) -> Source {
             _ => Source::Personal,
         };
     };
-    // All previous sources were under 16 KiB. Never hash a truncated prefix.
+    // Previously replaced files fit this bound. Never hash a truncated prefix.
     let max = body.len().max(16 * 1024);
     let mut bytes = Vec::new();
     if input.take(max as u64 + 1).read_to_end(&mut bytes).is_err() || bytes.len() > max {
@@ -87,10 +104,12 @@ fn upgrade_layout(root: &Path) -> Result<bool> {
             continue;
         }
         let state = source(root, name, body);
+        // Only these dependencies shipped with the original 0.2 layout.
+        let base = matches!(name, "bridge.js" | "chat.js" | "format.js" | "style.css");
         match state {
             Source::Current => continue,
             Source::Legacy => (),
-            Source::Missing if previous(name).is_empty() || name.starts_with("turns.") => (),
+            Source::Missing if !base => (),
             _ => return Ok(false),
         }
         changes.push((name, body, state));
@@ -122,11 +141,11 @@ mod tests {
         ] {
             storage::save(&root.join(name), builtin(name)?.as_bytes())?;
         }
-        let conflict = root.join("project-files.css");
+        let conflict = root.join("editors.css");
         storage::save(&conflict, b"personal")?;
         assert!(!upgrade_layout(&root)?);
         assert_eq!(std::fs::read(&conflict)?, b"personal");
-        assert!(!root.join("turns.js").exists());
+        assert!(!root.join("fork.js").exists());
         std::fs::remove_file(&conflict)?;
         std::os::unix::fs::symlink("unavailable", &conflict)?;
         assert!(!upgrade_layout(&root)?);
@@ -134,10 +153,7 @@ mod tests {
         std::fs::remove_file(&conflict)?;
         assert!(upgrade_layout(&root)?);
         assert!(upgrade_layout(&root)?);
-        assert_eq!(
-            std::fs::read_to_string(conflict)?,
-            builtin("project-files.css")?
-        );
+        assert_eq!(std::fs::read_to_string(conflict)?, builtin("editors.css")?);
         Ok(())
     }
 }

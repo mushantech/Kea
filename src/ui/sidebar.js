@@ -278,10 +278,18 @@ function createSidebar({ notify }) {
     $('editor').showModal()
     $('name').select()
   }
-  $('cancel').onclick = () => $('editor').close()
-  $('editForm').onsubmit = (e) => {
+  $('renameClose').onclick = $('cancel').onclick = () => $('editor').close()
+  $('editForm').onsubmit = async (e) => {
     e.preventDefault()
-    change(
+    if (updating) return
+    const editor = $('editor')
+    const name = $('name')
+    const buttons = editor.querySelectorAll('button')
+    buttons.forEach((button) => (button.disabled = true))
+    name.readOnly = true
+    editor.oncancel = (event) => event.preventDefault()
+    editor.setAttribute('aria-busy', 'true')
+    await change(
       () => kea.sessions.rename(focused.id, $('name').value),
       () => $('editor').close(),
       (message) => {
@@ -289,6 +297,10 @@ function createSidebar({ notify }) {
         $('editError').hidden = false
       },
     )
+    buttons.forEach((button) => (button.disabled = false))
+    name.readOnly = false
+    editor.oncancel = null
+    editor.removeAttribute('aria-busy')
   }
   $('hide').onclick = async () => {
     $('context').close()
@@ -327,7 +339,7 @@ function createSidebar({ notify }) {
     $('archived').showModal()
   }
   $('dismiss').onclick = () => $('archived').close()
-  for (const dialog of [$('context'), $('archived'), $('editor')]) {
+  for (const dialog of [$('context'), $('archived')]) {
     dialog.addEventListener('click', (e) => {
       const rect = dialog.getBoundingClientRect()
       if (

@@ -22,6 +22,8 @@ const FILES: &[(&str, &str)] = &[
     ("chat.js", include_str!("../ui/chat.js")),
     ("format.js", include_str!("../ui/format.js")),
     ("bridge.js", include_str!("../ui/bridge.js")),
+    ("fork.js", include_str!("../ui/fork.js")),
+    ("editors.css", include_str!("../ui/editors.css")),
     ("turns.js", include_str!("../ui/turns.js")),
     ("turns.css", include_str!("../ui/turns.css")),
     ("theme.js", include_str!("../ui/theme.js")),

@@ -3,27 +3,14 @@
 'use strict'
 function createTurnActions(editBlocker) {
   const sessions = kea.sessions
-  const dialog = element('dialog')
-  dialog.id = 'turnEditor'
-  dialog.setAttribute('aria-labelledby', 'turnTitle')
-  const title = element('strong', 'Edit message')
-  title.id = 'turnTitle'
-  const info = element(
-    'p',
-    'Kea will reply from this point. The original message and later replies stay in Context → Original record.',
-  )
-  const field = element('textarea')
-  field.setAttribute('aria-label', 'Revised message')
-  field.rows = 6
-  const status = element('div')
-  status.setAttribute('role', 'status')
-  const footer = element('footer')
-  const cancel = element('button', 'Cancel'),
-    apply = element('button', 'Save & send')
-  const review = element('button', 'Review changes')
-  footer.append(cancel, review, apply)
-  dialog.append(title, info, field, status, footer)
-  document.body.append(dialog)
+  const dialog = $('turnEditor')
+  const field = $('turnText')
+  const status = $('turnStatus')
+  const cancel = $('turnCancel'),
+    apply = $('turnApply'),
+    review = $('turnReview')
+  const reset = $('turnReset'),
+    close = $('turnClose')
   let session,
     head,
     edit,
@@ -42,7 +29,9 @@ function createTurnActions(editBlocker) {
   }
   function controls() {
     if (!edit) return
-    cancel.disabled = field.readOnly = busy
+    cancel.disabled = close.disabled = field.readOnly = busy
+    reset.disabled = busy || edit.original == null || field.value === edit.original
+    dialog.setAttribute('aria-busy', String(busy))
     const changed = edit.head !== head
     review.hidden = !changed || !ready || busy || !visible.has(edit.at)
     const blocker = editBlocker()
@@ -73,7 +62,7 @@ function createTurnActions(editBlocker) {
   function draft() {
     if (!edit) return
     edit.text = field.value
-    sessions.draftEdit(edit)
+    sessions.draftEdit(edit.text === edit.original ? null : edit)
   }
   function show(entry, previous) {
     edit = previous
@@ -128,7 +117,13 @@ function createTurnActions(editBlocker) {
     e.preventDefault()
     if (!busy) dismiss()
   }
-  cancel.onclick = () => dismiss()
+  close.onclick = cancel.onclick = () => dismiss()
+  reset.onclick = () => {
+    if (busy || edit?.original == null) return
+    field.value = edit.original
+    field.dispatchEvent(new Event('input'))
+    field.focus()
+  }
   apply.onclick = async () => {
     if (!edit || busy || apply.disabled) return
     const pending = edit
@@ -175,37 +170,19 @@ function createTurnActions(editBlocker) {
         'M5 7a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M19 7a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M12 22a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M5 7v2q0 3 3 3h8q3 0 3-3V7M12 12v5',
       ),
     )
-    const source = session
-    let operation, child
-    const notice = element('span')
-    notice.setAttribute('role', 'status')
-    button.onclick = async () => {
-      if (button.disabled) return
-      button.disabled = true
-      try {
-        if (!child) {
-          notice.textContent = 'Creating chat…'
-          operation ??= sessions.operationId()
-          const result = await sessions.fork({ at, session: source, operation })
-          if (!result?.id) throw Error('No chat ID returned. Check your chats before retrying.')
-          child = result.id
-        }
-        notice.textContent = 'Chat created. Opening…'
-        await sessions.open(child)
-        notice.textContent = 'Chat created. If it didn’t open, try again.'
-      } catch (error) {
-        notice.textContent =
-          (child ? 'Chat created, but could not open it: ' : 'Fork failed: ') + error.message
-      } finally {
-        if (child) button.lastChild.textContent = 'Open fork'
-        button.disabled = false
-      }
+    button.onclick = () => {
+      const reply = Array.from(article.querySelectorAll('.reply')).at(-1)
+      forkEditor.open({
+        session,
+        at,
+        excerpt: reply?.rawText || reply?.textContent || article.querySelector('.user').textContent,
+      })
     }
     const editReply = element('button', 'Edit context')
     editReply.prepend(icon('M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5ZM14 6l4 4'))
     editReply.title = 'Edit this assistant reply in working memory'
     editReply.onclick = () => openMemory(at)
-    actions.append(editReply, button, notice)
+    actions.append(editReply, button)
     article.append(actions)
   }
   function context(article, event) {

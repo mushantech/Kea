@@ -86,7 +86,7 @@ function followEvent(e) {
   }
 }
 function setupWorkflow() {
-  $('cancelRestart').onclick = () => $('redirect').close()
+  $('restartClose').onclick = $('cancelRestart').onclick = () => $('redirect').close()
   $('enqueue').onclick = () => {
     if (!active || $('enqueue').disabled) return
     if (!backlog.length) paused = false
@@ -127,7 +127,18 @@ function setupWorkflow() {
     $('meter-dialog').close()
     openMemory()
   }
-  $('discard').onclick = () => $('memory').close()
+  $('memoryClose').onclick = $('discard').onclick = () => $('memory').close()
+  // Keep the active note visible as the viewport or validation message changes.
+  const blocks = $('blocks')
+  new ResizeObserver(() => {
+    if (blocks.contains(document.activeElement)) revealField(document.activeElement)
+  }).observe(blocks)
+}
+
+function revealField(field) {
+  const card = field.closest('details')
+  const target = card && card.offsetHeight <= $('blocks').clientHeight ? card : field
+  target.scrollIntoView({ block: 'nearest' })
 }
 
 let memoryVisit = 0
@@ -139,7 +150,8 @@ async function openMemory(at) {
     status = $('editMemoryStatus')
   const save = $('saveMemory'),
     add = $('newNote'),
-    cancel = $('discard')
+    cancel = $('discard'),
+    close = $('memoryClose')
   blocks.replaceChildren()
   status.textContent = 'Loading working context…'
   save.disabled = add.disabled = true
@@ -153,12 +165,19 @@ async function openMemory(at) {
       throw Error('Working context is busy. Try again after the reply.')
     const rows = []
     let operation, target
+    const empty = element(
+      'p',
+      'No messages are retained. Add a note to guide the next reply.',
+      'empty-context',
+    )
+    if (!state.items.length) blocks.append(empty)
     function changed() {
       operation = undefined
       status.textContent = ''
       save.disabled = !rows.some((r) => r.changed())
     }
     function block(item, index, source, fresh = false) {
+      empty.remove()
       // Reopen our own note as a reply block without parsing user text as delimiters.
       const header = item.text?.match(/^Edited exchange \[([^\]\n]+)\] \((\d+)\)\nUser: /)
       if (header) {
@@ -175,27 +194,64 @@ async function openMemory(at) {
       const summary = element('summary')
       const field = element('textarea')
       const label = exchange ? 'Assistant reply' : 'Note'
-      summary.textContent = `${label} · ${(exchange ? item.request : item.text || 'New note').slice(0, 90)}`
-      row.append(summary)
-      if (exchange) row.append(element('p', item.request), element('strong', 'Assistant reply'))
+      const caption = element('span', '', 'context-preview')
+      const labelNode = element('span', exchange ? 'You' : 'Note', 'context-kind')
+      if (!exchange) labelNode.classList.add('note-kind')
+      const mark = element('span', '', 'context-change')
+      summary.append(labelNode, caption, mark)
+      const area = element('div', null, 'context-input')
+      const bar = element('div', null, 'context-label')
+      const fieldTitle = element('label', exchange ? 'Kea’s reply' : 'Working note')
+      field.id = 'contextText' + rows.length
+      fieldTitle.htmlFor = field.id
       field.setAttribute('aria-label', label)
-      field.rows = exchange ? 9 : 5
+      field.rows = exchange ? 5 : 3
+      field.placeholder = exchange
+        ? 'Revise the reply for future messages…'
+        : 'What should Kea remember?'
       field.value = exchange ? (item.answer ?? '') : (item.text ?? '')
       const original = field.value
-      const remove = element('button', 'Remove from context')
-      row.append(field, remove)
+      const remove = element('button', null, 'remove-item')
+      const action = element('span')
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      const use = document.createElementNS(svg.namespaceURI, 'use')
+      svg.setAttribute('aria-hidden', 'true')
+      svg.append(use)
+      remove.append(svg, action)
+      bar.append(fieldTitle, remove)
+      area.append(bar, field)
+      row.append(summary, area)
       blocks.append(row)
       let removed = false
-      remove.onclick = () => {
-        removed = !removed
+      function render() {
+        caption.textContent = exchange
+          ? item.request
+          : field.value.trim().slice(0, 120) || 'New note'
+        mark.textContent = removed
+          ? 'Removed'
+          : fresh
+            ? 'New'
+            : field.value !== original
+              ? 'Edited'
+              : ''
         field.disabled = removed
         row.classList.toggle('removed', removed)
-        remove.textContent = removed ? 'Undo removal' : 'Remove from context'
+        action.textContent = removed ? 'Undo removal' : 'Remove'
+        remove.setAttribute('aria-label', removed ? 'Undo removal' : 'Remove from context')
+        use.setAttribute('href', removed ? '#i-return' : '#i-delete')
+      }
+      remove.onclick = () => {
+        removed = !removed
+        render()
         changed()
       }
-      field.oninput = changed
+      field.oninput = () => {
+        render()
+        changed()
+      }
+      render()
       rows.push({
-        changed: () => fresh || removed || field.value !== original,
+        changed: () => (fresh ? !removed : removed || field.value !== original),
         selection() {
           if (removed) return []
           if (!fresh && field.value === original) return [{ index }]
@@ -240,21 +296,28 @@ async function openMemory(at) {
       status.textContent = 'No linked exchange found. Saving will append this as a new note.'
       save.disabled = false
     }
-    target?.focus()
+    function focusField() {
+      if (!target) return
+      target.focus({ preventScroll: true })
+      revealField(target)
+    }
+    focusField()
     add.disabled = false
     add.onclick = () => {
       block({ text: '' }, null, null, true)
       changed()
-      target.focus()
+      focusField()
     }
     save.onclick = async () => {
+      if (save.disabled) return
       try {
         if (active || pending || !connected)
           throw Error('Wait until the chat is connected and idle.')
         const items = rows.flatMap((r) => r.selection())
         operation ??= api.operationId()
+        dialog.setAttribute('aria-busy', 'true')
         blocks.inert = true
-        save.disabled = add.disabled = cancel.disabled = true
+        save.disabled = add.disabled = cancel.disabled = close.disabled = true
         dialog.oncancel = (e) => e.preventDefault()
         status.textContent = 'Saving…'
         await api.setContext({ version: state.version, items, operation })
@@ -264,9 +327,10 @@ async function openMemory(at) {
       } catch (error) {
         status.textContent = error.message
       } finally {
+        dialog.removeAttribute('aria-busy')
         blocks.inert = false
         dialog.oncancel = null
-        save.disabled = add.disabled = cancel.disabled = false
+        save.disabled = add.disabled = cancel.disabled = close.disabled = false
       }
     }
   } catch (error) {

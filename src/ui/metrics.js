@@ -18,7 +18,7 @@ function showContext() {
   const percent = (count / limit) * 100
   const label =
     (approximate || !reportedLimit ? '≈' : '') + compactCount(count) + '/' + compactCount(limit)
-  const ratio = Math.round(percent) + '%'
+  const ratio = percent > 0 && percent < 1 ? '<1%' : Math.round(percent) + '%'
   document.getElementById('meter-count').textContent = label
   document.getElementById('meter-percent').textContent = ratio
   document
@@ -44,6 +44,17 @@ function showContext() {
   meter.classList.toggle('high', count >= limit * 0.9)
   limitInput.disabled = !!reportedLimit
   if (reportedLimit) limitInput.value = reportedLimit
+  document.getElementById('usageCount').textContent =
+    (approximate ? '≈' : '') + count.toLocaleString()
+  document.getElementById('usageTotal').textContent = 'of ' + limit.toLocaleString() + ' tokens'
+  document.getElementById('usageRatio').textContent = ratio
+  document.getElementById('usageBar').value = Math.min(100, Math.max(0, percent))
+  document.getElementById('windowOverride').hidden = !!reportedLimit
+  document.getElementById('meter-info').textContent =
+    (approximate ? 'Estimated at four bytes per token. ' : 'Based on the last reported usage. ') +
+    (reportedLimit
+      ? 'The model provider supplied the window size.'
+      : 'The provider did not report a window size. Adjust the estimate below.')
 }
 let metricModel
 function readLimit(e) {
@@ -135,11 +146,12 @@ function measure(e, replay) {
   }
   if (!replay) showContext()
 }
-meter.onclick = () => {
-  document.getElementById('meter-info').textContent =
-    meter.title.split('. Click')[0] +
-    '. Estimates assume four bytes per token. The next prompt, system instructions and tool schemas can change the total.'
-  document.getElementById('meter-dialog').showModal()
+const usageDialog = document.getElementById('meter-dialog')
+meter.onclick = () => usageDialog.showModal()
+document.getElementById('meterClose').onclick = () => usageDialog.close()
+usageDialog.onclose = () => {
+  if (!limitInput.checkValidity()) limitInput.value = limitInput.defaultValue
+  showContext()
 }
 limitInput.onchange = () => {
   if (limitInput.checkValidity()) showContext()
@@ -159,7 +171,7 @@ async function refreshRetainedUsage() {
   }
 }
 document.getElementById('meter-context').onclick = () => {
-  document.getElementById('meter-dialog').close()
+  usageDialog.close()
   kea.sessions.inspect('working').catch((e) => {
     document.getElementById('voice-status').textContent = e.message
   })

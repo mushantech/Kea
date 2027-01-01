@@ -85,9 +85,13 @@ class Sessions(unittest.TestCase):
         self.cli("ui")
         start = self.home / "ui"
         self.assertIn("sessions", (start/"bridge.js").read_text())
-        self.assertTrue((start/"turns.js").is_file())
-        for name in ["chat.js", "index.html", "API.md", "bridge.js", "turns.css"]:
-            (start/name).write_text("Personal change")
+        for asset in (cli.ROOT / "src" / "ui").iterdir():
+            if asset.is_file() and not asset.name.startswith("."):
+                self.assertEqual((start / asset.name).read_bytes(), asset.read_bytes(), asset.name)
+        custom = ["chat.js", "index.html", "API.md", "bridge.js", "turns.css", "editors.css", "fork.js"]
+        for name in custom:
+            (start / name).write_text("Personal change")
         self.cli("ui")
-        for name in ["chat.js", "index.html", "API.md", "bridge.js", "turns.css"]:
-            self.assertEqual((start/name).read_text(), "Personal change")
+        self.cli("ui")
+        for name in custom:
+            self.assertEqual((start / name).read_text(), "Personal change")

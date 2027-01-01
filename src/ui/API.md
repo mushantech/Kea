@@ -1,4 +1,4 @@
-# Kea workspace API · 0.4
+# Kea workspace API · 0.4.1
 
 Edit the entire workspace in `$KEA_UI`, including the sidebar, header, chat, dialogs, composer and settings. Inspect the current files and Git changes first. Commit only the intended edits in this directory. Reload to apply them. Run `kea web --builtin` or open `/?builtin` on the local server to recover without replacing personal files.
 
@@ -10,6 +10,7 @@ Use the browser tool with path `"$KEA_UI/index.html"` to preview the full layout
 
 - `index.html` and `workspace.css` define the header `#topbar`, sidebar `#side`, composer `#composer` and settings row `#toolbar`. The theme control `#theme-switch` sits immediately before `#showMemory`. The project chooser `#folder`, context ring `#meter` and model control `#model` are ordinary elements in the same document.
 - `workspace.js` binds model, effort and access controls. `sidebar.js` manages projects, drafts and chats. `inspector.js` shows the two context views. `metrics.js`, `turns.js` and `workflow.js` manage the meter, turn actions and follow-ups. You can replace these modules or modify their markup directly.
+- The editable dialogs are native `<dialog>` elements in `index.html` with shared styles in `editors.css`. `turns.js` owns `#turnEditor` and its independent revision draft. `workflow.js` stages working-context changes in `#memory` until the user saves. Both fork buttons open `#forkEditor` in `fork.js`. It keeps the child ID returned by `fork()` so retrying a failed `rename()` or `open()` does not create a second chat.
 - `kea.ui.subscribe(fn)` returns an unsubscribe function. The `workspace` event contains `session, items, drafts, preferences`. Drafts here are session IDs. The `inspect` and `search` events request a panel. Use `kea.ui.preference('theme', 'system')` with `system`, `light` or `dark` and `kea.ui.preference('sidebar', 'closed')` with `open` or `closed`. Render the acknowledged preference from the workspace event.
 - `await kea.settings.models()` returns the configured provider's sanitized list of `{id, max_output, context_window?}`. Missing limits are unknown. The optional `contextWindow` in settings and snapshots comes from the server's last catalog lookup. Never substitute the output limit for the context window. Treat a local estimate as a display hint only.
 - From a user action, call `kea.settings.selectModel(id)`, `kea.settings.setEffort(level)` or `kea.settings.setAccess(mode)`. Use `auto, low, medium, high, xhigh, max` for effort and `sandbox, offline, full` for access. Wait for the `settings` event to update labels. Full access requires explicit host confirmation. Finish or stop a running task before changing these settings.

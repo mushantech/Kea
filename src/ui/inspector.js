@@ -151,21 +151,8 @@ function createInspector({ current }) {
         const button = node('button', 'Fork here')
         button.title = 'Open a new branch through this message'
         const from = current()
-        let operation
-        button.onclick = async () => {
-          button.disabled = true
-          operation ??= kea.sessions.operationId()
-          try {
-            const child = await kea.sessions.fork({ session: from, at: entry.id, operation })
-            if (from === current() && modal.open) {
-              await kea.sessions.open(child.id)
-              modal.close()
-            }
-          } catch (error) {
-            button.disabled = false
-            status.textContent = error.message
-          }
-        }
+        button.onclick = () =>
+          forkEditor.open({ session: from, at: entry.id, excerpt: answer || entry.request })
         footer.append(button)
       }
       card.append(footer)
@@ -187,6 +174,9 @@ function createInspector({ current }) {
         [...body.querySelectorAll('details[open]')].map((d) => d.dataset.key),
       )
       body.replaceChildren()
+      $('inspectorEdit').hidden = Boolean(
+        original || data.mode !== 'retained' || data.active || kea.preview,
+      )
       if (original) record(data, original)
       else if (data.mode === 'inference') live(data)
       else saved(data)
@@ -202,6 +192,7 @@ function createInspector({ current }) {
   }
   function open(tab = 'working') {
     view = tab
+    $('inspectorEdit').hidden = true
     for (const name of ['working', 'original'])
       $(name).setAttribute('aria-pressed', String(name === view))
     body.replaceChildren()
@@ -232,6 +223,10 @@ function createInspector({ current }) {
     }
   }
   trigger.onclick = () => open()
+  $('inspectorEdit').onclick = () => {
+    modal.close()
+    openMemory()
+  }
   $('closeMemory').onclick = () => modal.close()
   $('working').onclick = () => open('working')
   $('original').onclick = () => open('original')

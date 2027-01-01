@@ -3,6 +3,7 @@
 'use strict'
 const assert = require('node:assert/strict')
 const { setTimeout: sleep } = require('node:timers/promises')
+const editors = require('./editors.cjs')
 const calls = []
 let unblock
 const waitForReply = () =>
@@ -145,6 +146,7 @@ async function exercise({ page, frame, prompt, ready, send, shot, key, expectedE
   const replacement = 'Sort my list by reading date'
   await frame.locator('.editTurn').nth(1).click()
   const editor = frame.locator('#turnEditor textarea')
+  await editors.message(page, frame, middle, shot)
   await editor.fill(replacement)
   await sleep(120)
   await page.reload()
@@ -154,6 +156,7 @@ async function exercise({ page, frame, prompt, ready, send, shot, key, expectedE
   assert.equal(await editor.inputValue(), replacement)
   assert.equal(await prompt.inputValue(), draft)
   await shot(page, 'native-edit')
+  await editors.layout(page, frame, '#turnEditor', 'edit', shot)
   await frame.getByRole('button', { name: 'Save & send' }).click()
   await frame.getByText('I will sort by reading date.', { exact: true }).waitFor()
   await ready()
@@ -209,7 +212,17 @@ async function exercise({ page, frame, prompt, ready, send, shot, key, expectedE
   await frame.getByRole('button', { name: 'Edited', exact: true }).click()
   await frame.locator('#memoryBody .state').getByText('Superseded').first().waitFor()
   await shot(page, 'original-revision')
+  const beforeCancel = (await rpc('list')).items.length
+  await frame.locator('#memoryBody .recordTools button').first().click()
+  await frame.locator('#forkEditor:modal #forkCancel').click()
+  await frame.locator('#inspector:modal').waitFor()
+  assert.equal((await rpc('list')).items.length, beforeCancel)
   await frame.locator('#closeMemory').click()
+  await frame.locator('.afterTurn').last().getByText('Edit context').click()
+  await frame.locator('#blocks details[open] textarea').waitFor()
+  await shot(page, 'edit-context')
+  await editors.context(page, frame, shot)
+  assert.deepEqual((await rpc('context')).sources, [one, head])
   const operation = await rpc('operationId')
   const forkRequest = { at: three, operation }
   const branch = await rpc('fork', forkRequest)
@@ -235,11 +248,12 @@ async function exercise({ page, frame, prompt, ready, send, shot, key, expectedE
   await rpc('open', current)
   await select(current)
   assert.equal(await prompt.inputValue(), draft)
-  await frame.locator('.forkTurn').first().click()
+  await editors.fork(page, frame, shot, expectedErrors)
   await frame.locator('.chat.selected:not([data-id="' + current + '"])').waitFor()
   await ready()
   const short = await rpc('read')
   assert.equal(short.history.length, 1)
+  await frame.locator('#session').getByText('Selected branch').waitFor()
   assert.equal(short.history[0].id, one)
   assert.equal(short.access, 'sandbox')
   assert.equal(calls.length, 6)
@@ -271,6 +285,20 @@ async function exercise({ page, frame, prompt, ready, send, shot, key, expectedE
   await ready()
   assert.deepEqual((await rpc('context')).sources, [one, null])
   assert.equal((await rpc('history')).history[0].contextChanges.length, 2)
+  await frame.locator('#showMemory').click()
+  await frame.locator('#inspectorEdit').click()
+  const note = frame.locator('#blocks details').last()
+  await note.locator('summary').click()
+  await note.locator('textarea').fill('Keep the original reading list.')
+  await frame.locator('#saveMemory').evaluate((save) => {
+    save.click()
+    save.click()
+  })
+  await frame.locator('#memory').waitFor({ state: 'hidden' })
+  assert.equal((await rpc('context')).items[1].text, 'Keep the original reading list.')
+  const kept = (await rpc('history')).history[0]
+  assert.equal(kept.request, original)
+  assert.equal(kept.contextChanges.length, 3)
   await rpc('open', current)
   await select(current)
   await frame.locator('.editTurn').first().click()
