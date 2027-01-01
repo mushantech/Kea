@@ -1,0 +1,8 @@
+{
+  "name": "kea-browser",
+  "private": true,
+  "dependencies": {
+    "npm": "10.9.11",
+    "playwright-core": "1.66.1"
+  }
+}

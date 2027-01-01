@@ -1,0 +1,63 @@
+html {
+  font:
+    15px/1.55 system-ui,
+    sans-serif;
+  color-scheme: light dark;
+  --accent: #087e9e;
+}
+body {
+  margin: 0;
+}
+header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px clamp(14px, 4vw, 44px);
+  background: Canvas;
+  border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+strong {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  cursor: pointer;
+  color: white;
+  background: var(--accent);
+  padding: 9px 18px;
+  border: 0;
+  border-radius: 10px;
+}
+main {
+  padding: clamp(14px, 4vw, 44px);
+}
+img,
+video,
+audio {
+  display: block;
+  max-width: 100%;
+  margin: auto;
+}
+img {
+  cursor: zoom-in;
+  background: white;
+}
+img.actual {
+  max-width: none;
+  cursor: zoom-out;
+}
+pre {
+  margin: 0 0 16px;
+  font:
+    14px/1.65 ui-monospace,
+    monospace;
+  white-space: pre;
+  tab-size: 4;
+}

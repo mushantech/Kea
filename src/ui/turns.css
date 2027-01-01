@@ -1,0 +1,229 @@
+.turnActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  align-items: center;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.turnActions.afterTurn {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.turnActions + .byline {
+  margin-top: 4px;
+}
+.turnActions button,
+.turnChange,
+#turnEditor button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.turnActions button:hover,
+.turnChange:hover,
+#turnEditor button:hover {
+  background: var(--wash);
+}
+.turnActions button svg {
+  width: 15px;
+  height: 15px;
+}
+.turnChange {
+  color: var(--accent);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  text-align: left;
+}
+.turnActions span,
+#turnEditor [role='status'] {
+  color: var(--error);
+  font-size: 13px;
+}
+#turnEditor {
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  width: min(510px, calc(100vw - 24px));
+  max-width: 100vw;
+  padding: 22px;
+  border-radius: 20px;
+  box-shadow: 0 16px 48px var(--shadow);
+  overflow: auto;
+}
+#turnEditor::backdrop {
+  background: #101c2440;
+}
+#turnTitle {
+  font-size: 18px;
+}
+#turnEditor p {
+  color: var(--secondary);
+  line-height: 1.5;
+  margin: 8px 0 16px;
+  font-size: 14px;
+}
+#turnEditor footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  font-size: 14px;
+}
+#turnEditor button {
+  min-height: 38px;
+  padding: 7px 14px;
+}
+#turnEditor button[hidden] {
+  display: none;
+}
+#turnEditor button:last-child {
+  background: var(--send);
+  color: white;
+  font-weight: 600;
+}
+#turnEditor button:disabled {
+  opacity: 0.5;
+}
+#turnEditor textarea {
+  padding: 12px;
+  line-height: 1.5;
+  border-radius: 12px;
+  background: var(--wash);
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  outline-offset: 1px;
+  max-height: 40dvh;
+  resize: vertical;
+}
+#turnEditor textarea:focus {
+  outline: 2px solid var(--accent);
+}
+#turnEditor [role='status']:not(:empty) {
+  margin-bottom: 12px;
+}
+@media (max-width: 540px) {
+  .turnActions button,
+  .turnChange,
+  #turnEditor button {
+    min-height: 42px;
+  }
+  #turnEditor {
+    padding: 16px;
+  }
+}
+#follow,
+#outbox > div,
+#redirect footer,
+#memory footer,
+#meter-dialog footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#follow,
+#outbox {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+#follow button,
+#outbox button {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: var(--wash);
+  color: var(--accent);
+}
+#follow button:hover:not(:disabled),
+#memory #saveMemory {
+  background: var(--send);
+  color: white;
+}
+#compose button:disabled,
+#memory button:disabled {
+  opacity: 0.55;
+}
+#outbox {
+  max-height: 18dvh;
+  overflow: auto;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+#outbox > div {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  padding: 2px 0;
+}
+#outbox span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#outbox button {
+  padding: 5px 9px;
+}
+#guidance,
+#blocks p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 20dvh;
+  overflow: auto;
+}
+#memory {
+  width: min(670px, 95vw);
+}
+#memory[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: 90dvh;
+}
+#editMemoryTitle {
+  font-size: 18px;
+}
+#memory p,
+#redirect p {
+  color: var(--secondary);
+  line-height: 1.45;
+}
+#blocks {
+  overflow: auto;
+}
+#blocks details {
+  border-top: 1px solid var(--border);
+  padding: 10px 4px;
+}
+#blocks summary {
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+#blocks textarea {
+  margin: 8px 0;
+  resize: vertical;
+  line-height: 1.45;
+}
+#blocks .removed summary {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+#blocks button {
+  color: var(--error);
+}
+#editMemoryStatus:not(:empty) {
+  color: var(--accent);
+  padding-top: 10px;
+}
+#memory footer button {
+  padding: 9px 12px;
+}
+#newNote {
+  margin-right: auto;
+}

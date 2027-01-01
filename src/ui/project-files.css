@@ -1,0 +1,94 @@
+.project-file {
+  display: inline-flex;
+  flex-direction: column;
+  vertical-align: middle;
+  align-items: flex-start;
+  max-width: 100%;
+  white-space: normal;
+  margin: 0 2px;
+}
+.file-actions,
+.file-actions button,
+.file-status button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  text-align: left;
+}
+.file-actions {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.file-actions button,
+.file-status button {
+  font-size: 14px;
+  font-weight: 520;
+  line-height: 1.5;
+  color: var(--accent);
+  flex: 0 1 auto;
+  overflow-wrap: anywhere;
+  padding: 3px 4px;
+  border-radius: 7px;
+}
+.file-actions button:hover,
+.file-status button:hover {
+  background: var(--wash);
+}
+.file-actions .file-open {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.file-name {
+  font-size: 12px;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.file-actions .file-download {
+  min-height: 29px;
+  min-width: 29px;
+  flex: none;
+  justify-content: center;
+  max-width: 45%;
+}
+.file-download svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.file-image {
+  display: flex;
+  width: fit-content;
+  margin: 12px 0;
+  gap: 4px;
+}
+.file-zoom {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: white;
+  cursor: zoom-in;
+}
+.file-zoom img {
+  display: block;
+  max-width: 100%;
+  max-height: 65vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+.file-status {
+  color: var(--secondary);
+  font-size: 13px;
+}
+.file-status:empty {
+  display: none;
+}

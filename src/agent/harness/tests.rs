@@ -1,0 +1,224 @@
+use super::*;
+use crate::agent::workspace::rust_runtime;
+
+fn example(input: &str, expected: &str, holdout: bool) -> Case {
+    Case {
+        input: input.into(),
+        expected: expected.into(),
+        holdout,
+    }
+}
+fn cases() -> Vec<Case> {
+    let mut rows = Vec::new();
+    for (prefix, answer) in [
+        ("open", "read"),
+        ("change", "edit"),
+        ("review", "compare"),
+        ("chat", ""),
+    ] {
+        for (suffix, held) in [("example one", false), ("unseen example", true)] {
+            rows.push(example(&format!("{prefix} {suffix}"), answer, held));
+        }
+    }
+    rows
+}
+const BASIC: &str = r#"
+use std::io::Read;
+fn main(){
+    let mut text=String::new();
+    std::io::stdin().read_to_string(&mut text).unwrap();
+    let input=text.trim();
+    // rules
+}
+"#;
+// Synthetic evidence only. The initial optimizer accepts one new category.
+// Its successor composes all remaining independent rules from current misses.
+const SEED: &str = r###"
+use std::fs::{read_to_string,write};
+fn main(){
+    let width=1;
+    let mut code=read_to_string("main.rs").unwrap();
+    let misses=read_to_string("feedback.tsv").unwrap();
+    assert!(!misses.contains("unseen"));
+    assert!(!std::path::Path::new("cases.json").exists());
+    for line in misses.lines().take(width) {
+        let (input,answer)=line.split_once('\t').unwrap();
+        let prefix=input.split_once(' ').unwrap().0;
+        let rule=format!("if input.starts_with({prefix:?}) {{println!({answer:?});return}}\n// rules");
+        code=code.replace("// rules",&rule);
+    }
+    write("main.rs",code).unwrap();
+    let optimizer=read_to_string("improve.rs").unwrap();
+    if width == 1 {
+        write("improve.rs",optimizer.replacen("let width=1;","let width=20;",1)).unwrap();
+    } else {
+        // An untested generation must never be published as the active optimizer.
+        write("improve.rs","invalid untested successor").unwrap();
+    }
+}
+"###;
+
+#[test]
+fn only_a_replayed_gain_can_win_against_the_frozen_optimizer() {
+    if rust_runtime().is_none() {
+        return;
+    }
+    let mut method = Method {
+        cases: cases(),
+        files: Fields::from([
+            ("main.rs".into(), BASIC.into()),
+            ("improve.rs".into(), SEED.into()),
+        ]),
+        ..Default::default()
+    };
+    let report = trial::evaluate(&Method::default(), &mut method).unwrap();
+    assert_eq!(report["before"], json!([1, 1]));
+    assert_eq!(report["frozen"], json!([3, 3]));
+    assert_eq!(report["after"], json!([4, 4]));
+    assert_eq!(report["eligible"], true);
+    assert_eq!(report["changedOptimizerUsed"], true);
+    assert_eq!(report["kind"], "recursive");
+    assert_eq!(report["replayed"], true);
+    assert_eq!(report["firstTrainingMatches"], 2);
+    assert!(method.files["improve.rs"].contains("let width=20;"));
+    let exe = method.program().unwrap().unwrap();
+    assert_eq!(
+        exe.invoke("review a separate user request").unwrap(),
+        "compare"
+    );
+    assert_eq!(exe.invoke("unrelated task").unwrap(), "");
+    method.files.remove("improve.rs");
+    let before = method.clone();
+    let flat = trial::evaluate(&before, &mut method).unwrap();
+    assert_eq!(flat["eligible"], false);
+    assert_eq!(flat["kind"], "direct");
+    assert_eq!(flat["replayed"], false);
+    method
+        .files
+        .insert("main.rs".into(), "fn main(){println!(\"read\")}".into());
+    let regression = trial::evaluate(&before, &mut method).unwrap();
+    assert_eq!(regression["eligible"], false);
+    eprintln!("Paired synthetic trial {report}");
+}
+
+#[test]
+fn invalid_sources_and_tampered_evidence_cannot_replace_a_method() {
+    let active = Method {
+        files: Fields::from([("main.rs".into(), BASIC.into())]),
+        cases: cases(),
+        ..Default::default()
+    };
+    let mut invalid = active.clone();
+    invalid.files.insert("../bad.rs".into(), String::new());
+    assert!(!invalid.valid());
+    invalid = active.clone();
+    invalid.cases.push(active.cases[0].clone());
+    assert!(!invalid.valid());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("harness");
+    active.write(&path).unwrap();
+    fs::write(path.join("cases.json"), "[]").unwrap();
+    assert!(active.candidate(&path, "change".into()).is_err());
+    assert!(
+        validate(r#"{"files":{},"cases":[],"reason":"","evidence":null,"owner":"different"}"#)
+            .is_err()
+    );
+}
+
+#[test]
+fn runner_keeps_request_data_out_of_the_shell_and_has_no_web_or_account() {
+    if rust_runtime().is_none() {
+        return;
+    }
+    let code = r#"fn main(){
+        assert!(std::env::var_os("KEA_UI").is_none());
+        assert!(std::env::var_os("KEA_HARNESS").is_none());
+        assert!(std::env::var_os("https_proxy").is_none());
+        assert!(!std::path::Path::new("feedback.tsv").exists());
+        assert!(!std::path::Path::new("cases.json").exists());
+        assert!(!std::path::Path::new("seen").exists());
+        std::fs::write("seen","1").unwrap();
+        println!("{}",std::io::read_to_string(std::io::stdin()).unwrap());
+    }"#;
+    let mut files = Fields::from([("main.rs".into(), code.into())]);
+    let program = Program::build(&files, false).unwrap();
+    for input in ["$(printf changed)", "'\nplain text"] {
+        assert_eq!(program.invoke(input).unwrap(), input)
+    }
+    files.insert(
+        "main.rs".into(),
+        "fn main(){unsafe {std::ptr::read_volatile(&1);}}".into(),
+    );
+    assert!(Program::build(&files, false).is_err());
+}
+
+#[test]
+fn a_full_method_can_keep_learning_without_relabelling_prior_cases() {
+    let active = Method {
+        files: Fields::from([("main.rs".into(), BASIC.into())]),
+        cases: (0..ACTIVE_CASES)
+            .map(|i| example(&format!("old {i}"), "", i % 2 == 1))
+            .collect(),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("harness");
+    active.write(&path).unwrap();
+    let mut items = active.cases.clone();
+    items.extend([
+        example("fresh", "ok", false),
+        example("fresh transfer", "ok", true),
+    ]);
+    let prepare = |items: &[Case]| {
+        fs::write(path.join("cases.json"), serde_json::to_vec(items).unwrap()).unwrap();
+        active.candidate(&path, "more evidence".into())
+    };
+    let next = prepare(&items).unwrap();
+    assert_eq!(next.cases.len(), ACTIVE_CASES);
+    assert!(next.cases == items[2..]);
+    items[0].expected = "different".into();
+    assert!(prepare(&items).is_err());
+    items[0] = active.cases[0].clone();
+    items[0].holdout = true;
+    assert!(prepare(&items).is_err());
+    items.push(active.cases[0].clone());
+    assert!(prepare(&items).is_err());
+}
+
+#[test]
+fn retiring_a_case_cannot_conceal_a_regression() {
+    if rust_runtime().is_none() {
+        return;
+    }
+    let old = Method {
+        files: Fields::from([("main.rs".into(), r#"fn main(){println!("old")}"#.into())]),
+        cases: vec![example("keep", "old", true)],
+        ..Default::default()
+    };
+    let mut next = Method {
+        files: Fields::from([("main.rs".into(), r#"fn main(){println!("new")}"#.into())]),
+        cases: vec![
+            example("added", "new", false),
+            example("another", "new", true),
+        ],
+        ..Default::default()
+    };
+    let report = trial::evaluate(&old, &mut next).unwrap();
+    assert_eq!(report["after"], json!([1, 1]));
+    assert_eq!(report["retiredMatches"], json!([1, 0]));
+    assert_eq!(report["regressionOnRetired"], true);
+    assert_eq!(report["eligible"], false);
+    next.files.insert(
+        "main.rs".into(),
+        r#"
+        fn main(){
+            let s = std::io::read_to_string(std::io::stdin()).unwrap();
+            println!("{}", if s=="keep" { "old" } else { "new" });
+        }
+    "#
+        .into(),
+    );
+    let report = trial::evaluate(&old, &mut next).unwrap();
+    assert_eq!(report["retiredMatches"], json!([1, 1]));
+    assert_eq!(report["eligible"], true);
+}

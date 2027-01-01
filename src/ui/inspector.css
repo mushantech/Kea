@@ -1,0 +1,207 @@
+#showMemory {
+  flex: none;
+  color: var(--muted);
+}
+#mobileNew {
+  margin-left: 0;
+}
+#originChat {
+  flex: none;
+  min-height: 28px;
+  font-size: 12px;
+  color: var(--accent);
+  background: var(--hover);
+  padding: 0 8px;
+}
+@container (max-width:510px) {
+  #originChat {
+    margin-left: -3px;
+    padding: 0 4px;
+    font-size: 11px;
+  }
+  #project {
+    display: none;
+  }
+}
+#inspector {
+  inset: 0 0 0 auto;
+  width: min(540px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  padding: 0;
+  border-radius: 0;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+}
+#inspector[open] {
+  display: flex;
+  flex-direction: column;
+}
+#inspector::backdrop {
+  background: #101c2426;
+}
+#inspector .heading {
+  padding: 16px 16px 12px 24px;
+}
+#memoryTitle {
+  font-size: 18px;
+  letter-spacing: -0.45px;
+}
+#memoryTabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin: 0 20px;
+  border-radius: 12px;
+  background: var(--hover);
+}
+#memoryTabs button {
+  flex: 1;
+  color: var(--muted);
+  min-height: 36px;
+  padding: 0 3px;
+}
+#memoryTabs [aria-pressed='true'] {
+  color: var(--ink);
+  box-shadow: 0 1px 4px #0001;
+  background: var(--surface);
+  font-weight: 600;
+}
+#memoryStatus {
+  color: var(--muted);
+  font-size: 13px;
+  padding: 16px 24px;
+  overflow-wrap: anywhere;
+}
+#memoryBody {
+  overflow: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+  padding: 0 20px 28px;
+  line-height: 1.58;
+  outline-offset: -2px;
+  overflow-wrap: anywhere;
+}
+#memoryBody:focus-visible {
+  outline: 2px solid var(--accent);
+}
+#memoryBody .emptyMemory {
+  margin: 20vh auto;
+  text-align: center;
+  max-width: 26ch;
+  color: var(--muted);
+}
+.memoryRow {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  padding: 15px 17px;
+  margin: 0 0 12px;
+}
+.memoryRow strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.rowTitle,
+.recordTools {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.rowTitle .state {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--accent);
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--hover);
+}
+.memoryRow.removed .state {
+  color: var(--muted);
+}
+.memoryRow.removed {
+  background: var(--bg);
+  border-style: dashed;
+}
+.memoryText {
+  white-space: pre-wrap;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+.memoryText + strong {
+  display: block;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 13px;
+}
+.memoryChange {
+  display: block;
+  color: var(--accent);
+  margin-top: 8px;
+}
+.recordTools {
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.recordTools button {
+  margin-left: auto;
+  flex: none;
+  color: var(--accent);
+}
+#memoryBody details {
+  color: var(--muted);
+  font-size: 13px;
+  min-width: 0;
+}
+#memoryBody details[open] {
+  width: 100%;
+}
+#memoryBody > details {
+  margin: 0 4px 10px;
+}
+#memoryBody summary {
+  cursor: pointer;
+  line-height: 2;
+}
+#memoryBody pre {
+  white-space: pre-wrap;
+  background: var(--hover);
+  padding: 10px 12px;
+  border-radius: 10px;
+  max-height: 36vh;
+  overflow: auto;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+}
+@container (max-width:470px) {
+  #showMemory span {
+    display: none;
+  }
+  #showMemory {
+    width: 34px;
+    padding: 0;
+  }
+}
+@media (max-width: 540px) {
+  #inspector .heading {
+    padding: 8px 10px 8px 16px;
+  }
+  #memoryTabs {
+    margin: 0 12px;
+  }
+  #memoryTabs button,
+  #closeMemory,
+  .recordTools button {
+    min-height: 44px;
+  }
+  #memoryBody {
+    padding: 0 12px 20px;
+  }
+  #memoryStatus {
+    padding: 14px 16px;
+  }
+}

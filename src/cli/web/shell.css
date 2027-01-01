@@ -1,0 +1,37 @@
+html {
+  color-scheme: light dark;
+  font:
+    14px/1.45 system-ui,
+    sans-serif;
+}
+body {
+  margin: 0;
+}
+iframe {
+  display: block;
+  border: 0;
+  width: 100%;
+  height: 100dvh;
+  color-scheme: normal;
+}
+#notice,
+#recovery {
+  position: fixed;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 50px);
+  background: Canvas;
+  color: CanvasText;
+  box-shadow: 0 4px 24px #12242724;
+  border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+  padding: 10px 16px;
+  border-radius: 12px;
+}
+#recovery {
+  top: 8px;
+  left: auto;
+  right: 12px;
+  transform: none;
+}

@@ -1,0 +1,32 @@
+[package]
+name = "kea"
+description = "Local Rust agent with editable context, isolated Bash, and a versioned self-improvement harness"
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+base64 = "0.23"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
+tokio-stream = "0.1"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+clap = { version = "4", features = ["derive"] }
+getrandom = "0.4"
+http = "1"
+git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2"] }
+libc = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+rpassword = "8"
+rustix = { version = "1", features = ["process", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time", "io-util", "signal"] }
+zeroize = "1"
+
+[profile.release]
+strip = true

@@ -1,0 +1,398 @@
+//! One validated representation for both wire formats. Never dispatch a
+//! partial batch or send stored credentials to a redirect target.
+mod chat;
+mod messages;
+mod wire;
+use super::{
+    context::Context,
+    feed::Feed,
+    harness,
+    sandbox::{browser, computer, shell},
+    session::tool,
+};
+use crate::{
+    config::{Config, Provider},
+    error::{CONFIG, LARGE, NETWORK, Problem, Result, SECRET},
+};
+use reqwest::{Client, StatusCode, header::CONTENT_TYPE, redirect::Policy};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, time::Duration};
+use zeroize::Zeroizing;
+
+const INVALID_TURN: Problem = Problem(
+    StatusCode::BAD_GATEWAY,
+    "Provider returned an incomplete or invalid response. Inspect history, then retry with a tool-capable model.",
+);
+const RATE_LIMIT: Problem = Problem(
+    StatusCode::TOO_MANY_REQUESTS,
+    "Provider rate limit reached. Check quota or wait before retrying.",
+);
+const REJECTED: Problem = Problem(
+    StatusCode::BAD_REQUEST,
+    "Provider rejected this request. Check model ID, API protocol, output limit and effort support.",
+);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub(super) struct Call {
+    pub id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    function: Function,
+}
+#[derive(Serialize, Deserialize, Default)]
+struct Function {
+    name: String,
+    arguments: String,
+}
+
+#[derive(Default, Copy, Clone)]
+pub(super) struct Capabilities {
+    pub web: bool,
+    pub browser: bool,
+    pub desktop: bool,
+}
+#[derive(Deserialize, Serialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Scope {
+    Project,
+    Global,
+}
+pub(super) enum Action {
+    Computer(computer::Plan),
+    Bash {
+        script: String,
+        scope: Option<Scope>,
+        model: bool,
+    },
+    Browser(browser::Plan),
+    Harness(harness::Action),
+    Sessions(tool::Action),
+}
+impl Call {
+    pub fn name(&self) -> &str {
+        &self.function.name
+    }
+    fn action(&self, caps: Capabilities) -> Result<Action> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Bash {
+            script: String,
+            scope: Option<Scope>,
+            model: Option<bool>,
+        }
+        let raw = &self.function.arguments;
+        match self.name() {
+            "bash" | "install_tool" => {
+                let Bash {
+                    script,
+                    scope,
+                    model,
+                } = serde_json::from_str(raw).map_err(|_| INVALID_TURN)?;
+                if script.trim().is_empty()
+                    || script.len() > shell::MAX_SCRIPT
+                    || script.contains('\0')
+                {
+                    return Err(INVALID_TURN);
+                }
+                if (scope.is_some() && self.name() != "install_tool")
+                    || (model.is_some() && self.name() != "bash")
+                {
+                    return Err(INVALID_TURN);
+                }
+                Ok(Action::Bash {
+                    script,
+                    scope,
+                    model: model.unwrap_or(false),
+                })
+            }
+            "sessions" if raw.len() <= 4096 => Ok(Action::Sessions(
+                serde_json::from_str(raw).map_err(|_| INVALID_TURN)?,
+            )),
+            "harness" if raw.len() <= 4096 => Ok(Action::Harness(
+                serde_json::from_str(raw).map_err(|_| INVALID_TURN)?,
+            )),
+            "computer" if caps.desktop && raw.len() <= 32_768 => {
+                let plan: computer::Plan = serde_json::from_str(raw).map_err(|_| INVALID_TURN)?;
+                plan.validate()?;
+                Ok(Action::Computer(plan))
+            }
+            "browser" if caps.browser && raw.len() <= 16_384 => {
+                let plan: browser::Plan = serde_json::from_str(raw).map_err(|_| INVALID_TURN)?;
+                plan.validate_with_access(caps.desktop)?;
+                if !caps.web && plan.external() {
+                    return Err(INVALID_TURN);
+                }
+                Ok(Action::Browser(plan))
+            }
+            _ => Err(INVALID_TURN),
+        }
+    }
+}
+pub(super) struct Turn {
+    pub truncated: bool,
+    pub at_window: bool,
+    pub content: String,
+    pub calls: Vec<Call>,
+    pub tokens: Option<u64>,
+}
+impl Turn {
+    pub fn validate(&self, seen: &mut BTreeSet<String>, caps: Capabilities) -> Result<Vec<Action>> {
+        if self.truncated {
+            return Ok(vec![]);
+        }
+        let mut actions = Vec::new();
+        for c in &self.calls {
+            if c.kind != "function"
+                || c.id.is_empty()
+                || c.id.len() > 192
+                || !c.id.bytes().all(|x| x.is_ascii_graphic())
+                || !seen.insert(c.id.clone())
+            {
+                return Err(INVALID_TURN);
+            }
+            actions.push(c.action(caps)?);
+        }
+        Ok(actions)
+    }
+    pub fn drafts(&self) -> Value {
+        json!({"calls":self.calls.iter().map(|c|json!({"name":c.name(),"arguments":c.function.arguments})).collect::<Vec<_>>()})
+    }
+}
+
+fn tools(caps: Capabilities) -> Value {
+    let mut list = vec![
+        json!({"type":"function","function":{"name":"bash","description":"Run a Bash script in the selected project. Files persist, shell state does not. Check exitCode, stdout and stderr.","parameters":{"type":"object","additionalProperties":false,"required":["script"],"properties":{"script":{"type":"string"},"model":{"type":"boolean","description":"For trusted scripts only. Enable kea-model for this command. Pipe a prompt on stdin for a separate text reply on stdout. No inherited context, tools or keys. Each request uses provider credits."}}}}}),
+        json!({"type":"function","function":{"name":"harness","description":"Inspect history, test, evolve with a short message or restore a full revision or initial. Read $KEA_HARNESS/README.md first.","parameters":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["history","test","evolve","restore"]},"message":{"type":"string"},"revision":{"type":"string"}}}}}),
+    ];
+    list.push(tool::definition());
+    if caps.desktop {
+        list[0]["function"]["description"] = json!(
+            "Run Bash directly as the local user, with host filesystem and network access. Check exitCode, stdout and stderr."
+        );
+        list.push(computer::tool());
+    }
+    list.push(json!({"type":"function","function":{"name":"install_tool","description":"Run Bash now to install a tool. Run a package installer, build from source, or write an executable to \"$KEA_TOOLS/bin/<name>\" and chmod +x it. This bin directory persists on PATH. Test the installed command and check its output.","parameters":{"type":"object","required":["script"],"additionalProperties":false,"properties":{"script":{"type":"string"},"scope":{"type":"string","enum":["project","global"],"description":"Sets KEA_TOOLS, npm prefix and Cargo install root. Defaults to project."}}}}}));
+    if caps.browser {
+        let mut tool = browser::tool();
+        if !caps.web {
+            let f = &mut tool["function"];
+            f["description"] = json!(
+                "Inspect a local project page in an offline browser. Use a relative path, CSS selectors and expect for visible text."
+            );
+            if let Some(props) = f["parameters"]["properties"].as_object_mut() {
+                props.remove("url");
+            }
+        }
+        list.push(tool)
+    }
+    Value::Array(list)
+}
+pub(super) struct Connection<'a> {
+    config: &'a Config,
+    client: Client,
+    key: Zeroizing<String>,
+    effort: Effort,
+    pub caps: Capabilities,
+}
+impl<'a> Connection<'a> {
+    pub fn open(config: &'a Config, effort: Effort, caps: Capabilities) -> Result<Self> {
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(300))
+            .build()
+            .map_err(|_| NETWORK)?;
+        let key = config.secret()?;
+        let c = Self {
+            config,
+            client,
+            key,
+            effort,
+            caps,
+        };
+        c.check(&config.model)?;
+        Ok(c)
+    }
+    pub fn check(&self, value: &str) -> Result<()> {
+        if !self.key.is_empty() && value.contains(self.key.as_str()) {
+            Err(SECRET)
+        } else {
+            Ok(())
+        }
+    }
+    fn check_value(&self, value: &Value) -> Result<()> {
+        match value {
+            Value::String(text) => self.check(text),
+            Value::Array(items) => items.iter().try_for_each(|item| self.check_value(item)),
+            Value::Object(map) => map.iter().try_for_each(|(name, item)| {
+                self.check(name)?;
+                self.check_value(item)
+            }),
+            _ => Ok(()),
+        }
+    }
+    fn options(&self) -> Value {
+        let config = self.config;
+        let is_chat = config.provider == Provider::Chat;
+        let mut body = json!({"model":config.model,"stream":true});
+        if let Some(max) = config.max_output {
+            body["max_tokens"] = json!(max)
+        }
+        if self.effort != Effort::Auto {
+            if is_chat {
+                body["reasoning_effort"] = json!(self.effort)
+            } else {
+                body["thinking"] = json!({"type":"adaptive","display":"summarized"});
+                body["output_config"] = json!({"effort":self.effort});
+            }
+        }
+        body
+    }
+    /// A script supplies only plain text. Endpoint, model and authentication
+    /// come from the current run. No caller can request tools or prior messages.
+    pub async fn query(&self, prompt: String) -> Result<Turn> {
+        self.check(&prompt)?;
+        if prompt.trim().is_empty() || prompt.contains('\0') {
+            return Err(crate::error::INVALID);
+        }
+        let mut body = self.options();
+        body["messages"] = json!([{"role":"user","content":prompt}]);
+        let turn = self
+            .request(body.to_string(), 1, &Feed::observe(&|_| {}))
+            .await?;
+        if turn.truncated
+            || turn.at_window
+            || !turn.calls.is_empty()
+            || turn.content.trim().is_empty()
+        {
+            return Err(INVALID_TURN);
+        }
+        Ok(turn)
+    }
+    pub async fn next(&self, ctx: &mut Context, step: u32, feed: &Feed<'_>) -> Result<Turn> {
+        let config = self.config;
+        let is_chat = config.provider == Provider::Chat;
+        let mut body = self.options();
+        body["tools"] = tools(self.caps);
+        let before = ctx.compactions;
+        let raw = ctx.prepare(body, |b| {
+            if is_chat {
+                Ok(b.to_string())
+            } else {
+                wire::encode(b)
+            }
+        })?;
+        if before < ctx.compactions {
+            feed.emit(json!({"kind":"compact","turn":step,"bytes":raw.len()}))
+        }
+        if let Some(observe) = feed.working {
+            self.check(&raw)?;
+            let data: Value = serde_json::from_str(&raw).map_err(|_| INVALID_TURN)?;
+            self.check_value(&data)?;
+            observe(ctx.preview(data, step));
+        }
+        feed.emit(json!({"kind":"turn","turn":step,"model":config.model,"bytes":raw.len()}));
+        self.request(raw, step, feed).await
+    }
+    async fn request(&self, raw: String, step: u32, feed: &Feed<'_>) -> Result<Turn> {
+        let config = self.config;
+        let is_chat = config.provider == Provider::Chat;
+        self.check(&raw)?;
+        let request = self
+            .client
+            .post(config.endpoint()?)
+            .header(CONTENT_TYPE, "application/json");
+        let response = config
+            .authenticate(request, &self.key)
+            .body(raw)
+            .send()
+            .await
+            .map_err(|_| NETWORK)?;
+        match response.status() {
+            StatusCode::OK => (),
+            StatusCode::PAYLOAD_TOO_LARGE => return Err(LARGE),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(CONFIG),
+            StatusCode::TOO_MANY_REQUESTS => return Err(RATE_LIMIT),
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                let message = String::from_utf8_lossy(&limited(response, 64 * 1024).await?)
+                    .to_ascii_lowercase();
+                return Err(
+                    if [
+                        "context_length_exceeded",
+                        "exceeds the context",
+                        "maximum context length",
+                        "prompt is too long",
+                        "context window exceeded",
+                        "exceed_context_size_error",
+                    ]
+                    .iter()
+                    .any(|s| message.contains(s))
+                    {
+                        LARGE
+                    } else {
+                        REJECTED
+                    },
+                );
+            }
+            _ => return Err(NETWORK),
+        }
+        let result = if is_chat {
+            chat::decode(response, &self.key, step, feed).await?
+        } else {
+            messages::decode(response, &config.model, &self.key, step, feed).await?
+        };
+        self.check(&result.content)?;
+        for c in &result.calls {
+            self.check(&c.id)?;
+            self.check(c.name())?;
+            self.check(&c.function.arguments)?;
+            // Check decoded JSON strings as well as their wire representation.
+            if !self.key.is_empty()
+                && let Ok(data) = serde_json::from_str::<Value>(&c.function.arguments)
+            {
+                self.check_value(&data)?;
+            }
+        }
+        Ok(result)
+    }
+}
+
+async fn limited(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = vec![];
+    while let Some(chunk) = response.chunk().await.map_err(|_| NETWORK)? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(INVALID_TURN);
+        }
+        bytes.extend_from_slice(&chunk)
+    }
+    Ok(bytes)
+}
+
+fn safe_end(text: &str, start: usize, key: &str) -> Result<usize> {
+    if key.is_empty() {
+        return Ok(text.len());
+    }
+    let tail = &text[start..];
+    if tail.contains(key) {
+        return Err(INVALID_TURN);
+    }
+    // A credential split across frames must not become visible in part.
+    let pending = (1..key.len().min(tail.len() + 1))
+        .rev()
+        .find(|&n| tail.ends_with(&key[..n]))
+        .unwrap_or_default();
+    Ok(text.len() - pending)
+}

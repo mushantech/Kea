@@ -1,0 +1,316 @@
+// Only this parent can authorize access changes. Never pass the local
+// transport capability or provider credentials into the editable frame.
+'use strict'
+const $ = (id) => document.getElementById(id)
+let frame = document.querySelector('iframe')
+const root = document.documentElement
+const source = root.dataset.source
+const headers = { 'X-KEA-Local': root.dataset.session }
+delete root.dataset.session
+let connected = false
+let current = {}
+let active = null
+let port
+let connection
+let timer
+let ready = false
+let session = '',
+  draft = {},
+  recovery
+const drafts = new Map()
+const revisions = new Map()
+const queues = new Map()
+function savedQueue() {
+  if (!queues.has(session)) {
+    let items
+    try {
+      items = JSON.parse(sessionStorage.getItem('kea:queue:' + session))
+    } catch {}
+    queues.set(session, Array.isArray(items) ? items : [])
+  }
+  return queues.get(session)
+}
+function saveQueue(items) {
+  if (!Array.isArray(items)) return
+  const queue = []
+  const ids = new Set()
+  for (const item of items) {
+    if (
+      !item ||
+      typeof item.id !== 'string' ||
+      !/^[a-f0-9]{32}$/.test(item.id) ||
+      ids.has(item.id) ||
+      typeof item.text !== 'string' ||
+      !item.text.trim()
+    )
+      return
+    ids.add(item.id)
+    queue.push({ id: item.id, text: item.text, pauseAfter: item.pauseAfter === true })
+  }
+  queues.set(session, queue)
+  const key = 'kea:queue:' + session
+  try {
+    if (queue.length) sessionStorage.setItem(key, JSON.stringify(queue))
+    else sessionStorage.removeItem(key)
+  } catch {
+    notify('Queued messages are in memory only. Keep this tab open until they are sent.')
+  }
+}
+function editDraft() {
+  if (!revisions.has(session)) {
+    let value = null
+    try {
+      value = JSON.parse(sessionStorage.getItem('kea:revision:' + session))
+    } catch {}
+    revisions.set(session, value)
+  }
+  return revisions.get(session)
+}
+function saveEdit(value) {
+  if (
+    value !== null &&
+    !(value && ['at', 'head', 'text', 'operation'].every((k) => typeof value[k] === 'string'))
+  )
+    return
+  const data = value && {
+    at: value.at,
+    head: value.head,
+    text: value.text,
+    operation: value.operation,
+  }
+  revisions.set(session, data)
+  try {
+    const key = 'kea:revision:' + session
+    if (data) sessionStorage.setItem(key, JSON.stringify(data))
+    else sessionStorage.removeItem(key)
+  } catch {}
+}
+function draftOf(id) {
+  if (!drafts.has(id)) {
+    let value = {}
+    try {
+      value = JSON.parse(sessionStorage.getItem('kea:composer:' + id)) || {}
+    } catch {}
+    drafts.set(id, value)
+  }
+  return drafts.get(id)
+}
+function save(next) {
+  const changed = Boolean(next.text) !== Boolean(draft.text)
+  draft = next
+  drafts.set(session, next)
+  try {
+    sessionStorage.setItem('kea:composer:' + session, JSON.stringify(next))
+  } catch {}
+  if (changed) sidebar.render()
+}
+function notify(message) {
+  clearTimeout(timer)
+  $('notice').hidden = !message
+  $('notice').textContent = message
+  if (message) timer = setTimeout(() => notify(''), 6500)
+}
+async function api(path, body, signal) {
+  const options = { headers, signal, cache: 'no-store', redirect: 'error', credentials: 'omit' }
+  if (body)
+    Object.assign(options, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const res = await fetch('/api/' + path, options)
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null)
+    throw Error(detail?.error || 'Local request failed. Check the terminal and try again.')
+  }
+  return res
+}
+const post = (message) => port?.postMessage(message)
+function accept(event) {
+  if (event.kind === 'settings' || event.kind === 'snapshot') {
+    for (const key of ['session', 'model', 'access', 'effort']) current[key] = event[key]
+    if (event.kind === 'snapshot') {
+      connected = true
+      active = event.active
+      if (draft.id && event.history.some((e) => e.id === draft.id)) save({})
+      event.draft = draft.text || ''
+      // A lost stream may hide the start receipt. Match by ID, never by text.
+      const ids = new Set(event.history.map((entry) => entry.id))
+      const queue = savedQueue()
+      event.queue = queue.filter((item) => !ids.has(item.id))
+      if (queue.length !== event.queue.length) saveQueue(event.queue)
+      const edit = editDraft()
+      // An optimistic snapshot can precede the project lock. Only a saved
+      // session receipt or terminal entry consumes the pending edit.
+      const matched =
+        edit && event.history.find((e) => e.id === edit.operation && e.request === edit.text)
+      if (
+        matched &&
+        (matched.status !== 'running' || matched.events?.some((e) => e.kind === 'session'))
+      )
+        saveEdit(null)
+      event.editDraft = matched ? null : editDraft()
+      notify('')
+    }
+  } else if (event.kind === 'session') {
+    if (active && editDraft()?.operation === active) saveEdit(null)
+  } else if (event.kind === 'start') {
+    active = event.id
+    if (draft.id === event.id) save({})
+    if (savedQueue().some((item) => item.id === event.id))
+      saveQueue(savedQueue().filter((item) => item.id !== event.id))
+  } else if (event.kind === 'completed' || event.kind === 'error') {
+    active = null
+  }
+  if (
+    ['snapshot', 'start', 'completed', 'error'].includes(event.kind) ||
+    (event.kind === 'result' && event.name === 'sessions')
+  )
+    sidebar.sync()
+  post(event)
+}
+async function follow(signal) {
+  // Reconnect by reading a fresh, atomic snapshot. Never repeat a POST.
+  while (!signal.aborted) {
+    try {
+      const response = await api('stream/' + session, null, signal)
+      if (signal.aborted) return
+      const decoder = new TextDecoder()
+      let tail = ''
+      const reader = response.body.getReader()
+      while (!signal.aborted) {
+        const { value, done } = await reader.read()
+        if (done) break
+        if (signal.aborted) return
+        tail += decoder.decode(value, { stream: true })
+        let nl
+        while ((nl = tail.indexOf('\n')) >= 0) {
+          const line = tail.slice(0, nl)
+          tail = tail.slice(nl + 1)
+          if (line) accept(JSON.parse(line))
+        }
+      }
+    } catch {}
+    if (signal.aborted) return
+    connected = false
+    notify('Reconnecting to the local session…')
+    post({ kind: 'disconnected' })
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+  }
+}
+function reconnect() {
+  connection?.abort()
+  connection = new AbortController()
+  follow(connection.signal)
+}
+function authorize(text) {
+  if (!connected) throw Error('Reconnect before sending.')
+  if (active) throw Error('A task is running. Your draft is saved.')
+  if (source !== 'builtin') {
+    if (!navigator.userActivation.isActive) throw Error('Send from the chat input.')
+    if (current.access === 'full' && !confirm('Run this request with full access?\n\n' + text))
+      throw Error('Request cancelled. Your draft is saved.')
+  }
+}
+async function act(message) {
+  if (!message || typeof message !== 'object') return
+  const target = session
+  if (message.kind === 'sessions' || message.kind === 'navigationReady')
+    return sessionApi(message, port)
+  if (message.kind === 'toolbar') {
+    // Older personal pages expect controls outside the frame.
+    $('recovery').hidden = false
+    return
+  }
+  if (message.kind === 'queue') return saveQueue(message.items)
+  if (message.kind === 'editDraft') return saveEdit(message.value)
+  if (message.kind === 'preference') return sidebar.preference(message.key, message.value)
+  if (message.kind === 'draft' && typeof message.text === 'string') {
+    if (message.text !== draft.text) save({ text: message.text })
+    return
+  }
+  if (!['send', 'stop'].includes(message.kind)) return
+  try {
+    if (!connected) throw Error('Reconnect before sending.')
+    if (message.kind === 'stop') {
+      if (active && active === message.id)
+        await api('action/' + target, { kind: 'stop', id: active })
+      return
+    }
+    if (
+      typeof message.text !== 'string' ||
+      !message.text.trim() ||
+      !/^[0-9a-f]{32}$/.test(message.id)
+    )
+      throw Error('Enter a message first.')
+    authorize(message.text)
+    // Sending a follow-up must never replace a separate composer draft.
+    if (!savedQueue().some((item) => item.id === message.id && item.text === message.text))
+      save({ text: message.text, id: message.id })
+    await api('action/' + target, {
+      kind: 'send',
+      id: message.id,
+      text: message.text,
+      access: current.access,
+    })
+  } catch (error) {
+    if (target !== session) return
+    notify(error.message)
+    post({ kind: 'rejected', id: message.id, message: error.message })
+    if (error instanceof TypeError) reconnect()
+  }
+}
+addEventListener('message', (event) => {
+  if (
+    event.source !== frame.contentWindow ||
+    event.origin !== 'null' ||
+    event.data !== 'kea:connect' ||
+    !event.ports[0]
+  )
+    return
+  port?.close()
+  const channel = event.ports[0]
+  port = channel
+  channel.onmessage = (e) => {
+    if (port === channel) act(e.data)
+  }
+  ready = true
+  sidebar.render()
+  $('recovery').hidden = true
+  reconnect()
+})
+function select(id, carry = false) {
+  const move = carry && !draft.id && !active && draft.text && !draftOf(id).text ? draft.text : ''
+  if (move) save({})
+  connection?.abort()
+  port?.close()
+  port = null
+  active = null
+  current = {}
+  connected = ready = false
+  session = id
+  draft = draftOf(id)
+  if (move) save({ text: move })
+  const next = frame.cloneNode(false)
+  next.removeAttribute('src')
+  frame.replaceWith(next)
+  frame = next
+  frame.src = '/' + source + '/index.html'
+  clearTimeout(recovery)
+  recovery = setTimeout(() => {
+    if (!ready) $('recovery').hidden = false
+  }, 3000)
+}
+const sidebar = createNavigation({ api, select, notify, draftOf, post })
+const sessionApi = createSessionApi({
+  api,
+  sidebar,
+  authorize,
+  inspect: (view) => post({ kind: 'inspect', view }),
+  current: () => ({ session, access: current.access, port }),
+})
+sidebar.init().catch((e) => notify(e.message))
+addEventListener('pagehide', () => connection?.abort())
+addEventListener('pageshow', (e) => {
+  if (e.persisted && ready) reconnect()
+})
