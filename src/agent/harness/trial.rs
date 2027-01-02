@@ -122,8 +122,18 @@ pub(super) fn evaluate(old: &Method, candidate: &mut Method) -> Trial<Value> {
     let unseen = score_as(Some(old), baseline.as_ref(), &test)?;
     let mut report =
         json!({"train":train.len(),"holdout":test.len(),"before":[before.count(),unseen.count()]});
-    let recursive = candidate.files.contains_key("improve.rs");
-    report["kind"] = json!(if recursive { "recursive" } else { "direct" });
+    // A previously accepted optimizer can keep teaching without having to
+    // outperform a frozen copy of itself on each new set of examples.
+    let optimizer = candidate.files.get("improve.rs");
+    let recursive = optimizer.is_some() && optimizer != old.files.get("improve.rs");
+    let reuse = optimizer.is_some() && old.same_sources(&candidate.files);
+    report["kind"] = json!(if recursive {
+        "recursive"
+    } else if reuse {
+        "reuse"
+    } else {
+        "direct"
+    });
     report["replayed"] = json!(false);
     report["retired"] = json!(retired.len());
     let (learned, transfer, qualified) = if recursive {
@@ -149,6 +159,21 @@ pub(super) fn evaluate(old: &Method, candidate: &mut Method) -> Trial<Value> {
         }
         candidate.files = evolving.source;
         (evolving.train, evolving.test, qualified)
+    } else if reuse {
+        // Only the active optimizer is executed. Discard all self-edits in
+        // this path, including a last-generation successor we never ran.
+        let result = arm(&candidate.files, &train, &test, false)?;
+        if result.train.beats(&before)
+            && result.test.beats(&unseen)
+            && arm(&candidate.files, &train, &test, false)? != result
+        {
+            return Err(
+                "The active optimizer did not replay. The active revision is unchanged.".into(),
+            );
+        }
+        candidate.files = result.source;
+        report["changedOptimizerUsed"] = json!(false);
+        (result.train, result.test, true)
     } else {
         let program = Program::build(&candidate.files, false)?;
         (

@@ -27,6 +27,7 @@ use std::{fs, path::Path};
 // Bound active per-request trial work. A previous example can rotate out
 // only after the new method has been checked against it one last time.
 const ACTIVE_CASES: usize = 64;
+const ADAPTER: &str = include_str!("builtin/runtime.rs");
 
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +145,19 @@ impl Method {
         }
         Ok(candidate)
     }
+    fn needs_adapter(&self) -> bool {
+        !self.uses_runtime()
+            && !self.files.contains_key("runtime.rs")
+            && self.files.len() < 64
+            && self.files.values().map(String::len).sum::<usize>() + ADAPTER.len() <= 128 * 1024
+    }
+    fn same_sources(&self, files: &Fields) -> bool {
+        self.files == *files
+            || (self.needs_adapter()
+                && files.get("runtime.rs").is_some_and(|s| s == ADAPTER)
+                && files.len() == self.files.len() + 1
+                && self.files.iter().all(|(k, v)| files.get(k) == Some(v)))
+    }
     fn write(&self, path: &Path) -> Result<()> {
         let parent = path.parent().ok_or(STORAGE)?;
         let dir = tempfile::tempdir_in(parent)?;
@@ -155,12 +169,7 @@ impl Method {
         }
         // Old suggestion-only revisions do not have a frame adapter. Offer
         // it when there is room, without overwriting any user module.
-        const ADAPTER: &str = include_str!("builtin/runtime.rs");
-        if !self.uses_runtime()
-            && !self.files.contains_key("runtime.rs")
-            && self.files.len() < 64
-            && self.files.values().map(String::len).sum::<usize>() + ADAPTER.len() <= 128 * 1024
-        {
+        if self.needs_adapter() {
             fs::write(dir.path().join("runtime.rs"), ADAPTER)?;
         }
         fs::write(

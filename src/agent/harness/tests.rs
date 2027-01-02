@@ -111,6 +111,61 @@ fn only_a_replayed_gain_can_win_against_the_frozen_optimizer() {
 }
 
 #[test]
+fn a_learned_optimizer_can_teach_again_or_stay_dormant_during_direct_edits() {
+    if rust_runtime().is_none() {
+        return;
+    }
+    let saved = SEED.replacen("let width=1;", "let width=20;", 1);
+    let active = Method {
+        cases: vec![
+            example("chat short", "", false),
+            example("chat unseen", "", true),
+        ],
+        files: Fields::from([
+            ("main.rs".into(), BASIC.into()),
+            ("improve.rs".into(), saved.clone()),
+        ]),
+        ..Default::default()
+    };
+    // An older suggestion-only checkout also receives the unedited adapter.
+    let mut next = active.clone();
+    next.files.insert("runtime.rs".into(), ADAPTER.into());
+    next.cases.extend([
+        example("plan a", "design", false),
+        example("plan unseen", "design", true),
+    ]);
+    let report = trial::evaluate(&active, &mut next).unwrap();
+    assert_eq!(report["kind"], "reuse");
+    assert_eq!(report["eligible"], true);
+    assert_eq!(report["replayed"], true);
+    assert_eq!(report["changedOptimizerUsed"], false);
+    assert_eq!(next.files["improve.rs"], saved);
+    assert!(next.files["main.rs"].contains("design"));
+    let mut direct = next.clone();
+    direct.cases.extend([
+        example("verify a", "check", false),
+        example("verify unseen", "check", true),
+    ]);
+    let source = &direct.files["main.rs"];
+    let source = source.replace(
+        "// rules",
+        r#"if input.starts_with("verify") {println!("check");}"#,
+    );
+    direct.files.insert("main.rs".into(), source);
+    let report = trial::evaluate(&next, &mut direct).unwrap();
+    assert_eq!(report["kind"], "direct");
+    assert_eq!(report["eligible"], true);
+    assert_eq!(direct.files["improve.rs"], saved);
+    let mut replacement = direct.clone();
+    replacement
+        .files
+        .insert("improve.rs".into(), "fn main() {}".into());
+    let report = trial::evaluate(&direct, &mut replacement).unwrap();
+    assert_eq!(report["kind"], "recursive");
+    assert_eq!(report["eligible"], false);
+}
+
+#[test]
 fn invalid_sources_and_tampered_evidence_cannot_replace_a_method() {
     let active = Method {
         files: Fields::from([("main.rs".into(), BASIC.into())]),
