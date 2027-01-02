@@ -330,15 +330,14 @@ impl Task<'_> {
                     input["recentUserRequests"] = json!(requests);
                 }
                 let main = self.connection.main_config();
-                let config = main
-                    .approval_config(input.to_string().len() + super::control::PERMISSION.len())
-                    .await;
-                let mut current = &config;
+                let bytes = input.to_string().len() + super::control::PERMISSION.len();
+                let mut current = main.approval_config(bytes).await;
+                let mut fallback = false;
                 loop {
                     let secondary = current.model != main.model;
-                    self.feed.emit(json!({"kind":"review","turn":step,"purpose":"permission","index":index,"name":name,"model":current.model,"fallback":current.model!=config.model}));
+                    self.feed.emit(json!({"kind":"review","turn":step,"purpose":"permission","index":index,"name":name,"model":current.model,"fallback":fallback}));
                     model = Some(current.model.clone());
-                    let reviewer = self.connection.reviewer(current);
+                    let reviewer = self.connection.reviewer(&current);
                     // The optional reviewer must not consume the primary retry
                     // budget. A denial or malformed verdict is final.
                     let quick = super::Feed::observe(&|_| {});
@@ -350,11 +349,15 @@ impl Task<'_> {
                     .await
                     {
                         Ok(result) => break result,
-                        Err(e) if secondary && super::Connection::reviewer_unavailable(e) => {
-                            config.mark_unavailable();
-                            current = main;
-                        }
-                        Err(_) => {
+                        Err(e) => {
+                            if secondary && super::Connection::reviewer_unavailable(e) {
+                                current.mark_unavailable();
+                                if !fallback {
+                                    fallback = true;
+                                    current = main.approval_config(bytes).await;
+                                    continue;
+                                }
+                            }
                             break Verdict::new(
                                 "deny",
                                 "The reviewer could not verify this action. Check the channel or clarify the request.",

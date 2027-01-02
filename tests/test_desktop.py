@@ -515,6 +515,23 @@ chmod +x "$KEA_PROJECT_TOOLS/bin/cat" """})),text("Prepared.")])
         self.assertEqual([e["model"] for e in entry["events"] if e["kind"]=="approval"],["test-nano"])
         self.assertEqual(self.snapshot()["model"],"fixture")
 
+    def test_lowest_estimated_cost_beats_a_size_suffix_and_fallback_stays_light(self):
+        def model(name,price,window=64000):
+            return dict(id=name,context_window=window,pricing=dict(source="provider",input=price,output=price*5))
+        self.cfg["models"]=[model("fixture",8),model("test-flash",.15),model("test-alias",.1),
+                            model("test-nano",.4),model("too-small",.01,256),model("image-cheap",.02)]
+        self.control(self.cfg)
+        self.action("access",access="approve")
+        self.replies.extend([tool(call("bash",{"script":"touch receipt"})),
+                             (429,{"error":{"type":"rate_limit_error"}}),
+                             verdict("approve"),text("Ready.")])
+        self.send("Create receipt.")
+        entry=self.wait()
+        self.assertEqual([r["model"] for r in self.seen],["fixture","test-alias","test-flash","fixture"])
+        self.assertEqual([e["fallback"] for e in entry["events"] if e["kind"]=="review"],[False,True])
+        self.assertTrue((self.project/"receipt").exists())
+        self.assertEqual(self.snapshot()["model"],"fixture")
+
     def test_unavailable_reviewer_falls_back_once_and_cools_down(self):
         self.cfg["models"].append(dict(id="test-nano"))
         self.control(self.cfg)

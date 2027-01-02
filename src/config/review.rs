@@ -109,19 +109,31 @@ impl Config {
                 {
                     return None;
                 }
+                // Compare actual rate estimates before model-name hints. A
+                // cheaper alias can have no recognizable size in its name.
+                // Only use an unpriced small model if no priced alternative fits.
+                let tier = if m.id == self.model && size.is_none() {
+                    2
+                } else if price.is_some() {
+                    0
+                } else {
+                    1
+                };
                 Some((
-                    size.unwrap_or(usize::MAX),
+                    tier,
                     price.unwrap_or(f64::INFINITY),
+                    size.unwrap_or(usize::MAX),
                     m,
                 ))
             })
             .min_by(|a, b| {
                 a.0.cmp(&b.0)
                     .then_with(|| a.1.total_cmp(&b.1))
-                    .then_with(|| (a.2.id != self.model).cmp(&(b.2.id != self.model)))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| (a.3.id != self.model).cmp(&(b.3.id != self.model)))
             });
         let mut cfg = self.clone();
-        if let Some((_, _, model)) = choice
+        if let Some((_, _, _, model)) = choice
             && model.id != self.model
         {
             // choose validates the model before changing the cloned config.
