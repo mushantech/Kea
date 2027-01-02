@@ -302,19 +302,36 @@ impl Task<'_> {
     pub(super) async fn approval(
         &self,
         goal: &str,
-        step: u32,
-        index: usize,
+        (step, index): (u32, usize),
         call: &Call,
-        action: &Action,
+        action: &mut Action,
         context: &super::Context,
+        window: &mut crate::config::desktop::surface::Window,
     ) -> (Option<String>, bool) {
         let name = call.name();
         let mut model = None;
-        let verdict = match classify(action, &self.ws, self.session) {
+        let mut decision = classify(action, &self.ws, self.session);
+        let mut targets = None;
+        if matches!(decision, Decision::Review)
+            && let Action::Computer(plan) = action
+        {
+            match super::computer::review_targets(plan, window).await {
+                Ok(summary) => targets = summary,
+                Err(_) => {
+                    decision = Decision::Deny(
+                        "The background target is unavailable. Observe the page before trying again.",
+                    )
+                }
+            }
+        }
+        let verdict = match decision {
             Decision::Allow => Verdict::new("approve", "Local safety check passed."),
             Decision::Deny(reason) => Verdict::new("deny", reason),
             Decision::Review => {
                 let mut input = json!({"goal":goal,"project":self.ws.work,"proposal":call,"permissions":"local user, direct network"});
+                if let Some(summary) = targets {
+                    input["untrustedWebTargets"] = summary;
+                }
                 let requests = context
                     .recent_memory()
                     .filter_map(|item| match item {
@@ -330,7 +347,8 @@ impl Task<'_> {
                     input["recentUserRequests"] = json!(requests);
                 }
                 let main = self.connection.main_config();
-                let bytes = input.to_string().len() + super::control::PERMISSION.len();
+                let bytes =
+                    input.to_string().len() + super::control::permission_prompt(&input).len();
                 let mut current = main.approval_config(bytes).await;
                 let mut fallback = false;
                 loop {

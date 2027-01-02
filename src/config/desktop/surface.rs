@@ -82,6 +82,10 @@ impl Drop for Pending {
 #[derive(Default)]
 pub(crate) struct Window(Option<String>);
 impl Window {
+    pub(crate) fn started(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) async fn run(&mut self, command: Value) -> Result<Value> {
         if !available() {
             return Err(UNSUPPORTED);

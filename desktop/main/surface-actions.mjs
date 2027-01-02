@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 // This function is serialized into a separate isolated world. Never evaluate
 // a page or model supplied program. Tokens identify actual live DOM nodes.
 function inspect(request) {
@@ -16,6 +18,7 @@ function inspect(request) {
       .trim()
       .slice(0, max)
   const controls = []
+  const nodesById = new Map()
   const selector = [
     'a[href]',
     'button',
@@ -47,6 +50,27 @@ function inspect(request) {
     while (item?.shadowRoot?.activeElement) item = item.shadowRoot.activeElement
     return item
   }
+  function hitAt(x, y) {
+    let hit = document.elementFromPoint(x, y)
+    for (let depth = 0; depth < 32 && hit?.shadowRoot; depth++) {
+      const nested = hit.shadowRoot.elementFromPoint(x, y)
+      if (nested === hit || !nested) break
+      hit = nested
+    }
+    return hit
+  }
+  function describe(item) {
+    const field = item.isContentEditable || item.matches('select,textarea,input')
+    const label =
+      item.getAttribute('aria-label') ||
+      item.labels?.[0]?.innerText ||
+      item.placeholder ||
+      (field ? '' : item.innerText) ||
+      item.title
+    const role =
+      item.getAttribute('role') || (item.tagName === 'INPUT' ? item.type : item.localName)
+    return { role: clean(role, 48), label: clean(label) }
+  }
   if (request.action === 'checkInput') {
     const item = focused()
     return { allowed: !item || !['password', 'file'].includes(item.type) }
@@ -72,12 +96,7 @@ function inspect(request) {
       if (left >= right || top >= bottom) continue
       const x = Math.floor((left + right) / 2),
         y = Math.floor((top + bottom) / 2)
-      let hit = document.elementFromPoint(x, y)
-      for (let depth = 0; depth < 32 && hit?.shadowRoot; depth++) {
-        const nested = hit.shadowRoot.elementFromPoint(x, y)
-        if (nested === hit || !nested) break
-        hit = nested
-      }
+      const hit = hitAt(x, y)
       if (!hit || !item.contains(hit)) continue
       const element = identifier(item)
       const disabled = item.matches(':disabled,[aria-disabled=true]')
@@ -114,15 +133,7 @@ function inspect(request) {
         }
         return { x, y }
       }
-      const label =
-        item.getAttribute('aria-label') ||
-        item.labels?.[0]?.innerText ||
-        item.placeholder ||
-        (item.isContentEditable || dropdown ? '' : item.innerText) ||
-        item.title
-      const role =
-        item.getAttribute('role') || (item.tagName === 'INPUT' ? item.type : item.localName)
-      const row = { element, role: clean(role, 48), label: clean(label), x, y }
+      const row = { element, ...describe(item), x, y }
       if (disabled) row.disabled = true
       if (focused() === item) row.focused = true
       if (dropdown) {
@@ -130,9 +141,48 @@ function inspect(request) {
         row.selected = clean(item.selectedOptions[0]?.label)
       }
       if (['checkbox', 'radio'].includes(item.type)) row.checked = item.checked
+      if (request.action === 'reviewTargets') nodesById.set(element, item)
       controls.push(row)
     }
   if (request.element) return { error: 'The control changed. Observe the window again.' }
+  if (request.action === 'reviewTargets') {
+    const ids = []
+    // Keep navigation details in the local comparison, away from the reviewer.
+    const binding = (item) => [
+      identifier(item),
+      item.closest('a')?.href,
+      item.form?.action,
+      item.formAction,
+    ]
+    const named = (item) => {
+      if (!item || ['password', 'file', 'hidden'].includes(item.type))
+        throw new Error('The target is unavailable.')
+      ids.push(binding(item))
+      if (item.matches(selector)) return describe(item)
+      // A canvas or unlabeled region has no reliable caption. Never infer a
+      // label from an arbitrary container's body or from an editable value.
+      return { role: clean(item.localName, 32), label: clean(item.getAttribute('aria-label')) }
+    }
+    const at = (x, y) => {
+      const item = hitAt(x, y)
+      const label = item?.closest('label')
+      return named(item?.closest(selector) || label?.control || item)
+    }
+    const targets = request.targets.map((step, index) => {
+      if (step.element) {
+        const row = controls.find((c) => c.element === step.element)
+        if (!row || row.disabled) throw new Error('The control is stale.')
+        ids.push(binding(nodesById.get(row.element)))
+        return { role: row.role, label: row.label }
+      }
+      if (step.action === 'drag') return { from: at(step.x, step.y), to: at(step.endX, step.endY) }
+      if (step.x !== undefined) return at(step.x, step.y)
+      // Subsequent keyboard actions can depend on a previous click or Tab.
+      if (!index && ['type', 'key'].includes(step.action)) return named(focused())
+      return null
+    })
+    return { origin: location.origin, targets, epoch: store.epoch, route: location.href, ids }
+  }
   // Limit the summary to visible text nodes. Avoid collecting passwords,
   // off-screen sections and content-editable text from the DOM.
   const lines = []
@@ -174,6 +224,7 @@ async function examine(contents, request = {}) {
   const payload = JSON.stringify({
     action: request.action,
     element: request.element,
+    targets: request.targets,
     value: request.action === 'fill' ? request.value : undefined,
   })
   return contents.executeJavaScriptInIsolatedWorld(1003, [
@@ -226,6 +277,25 @@ function keyState(value) {
   return { key: name, code, windowsVirtualKeyCode, modifiers }
 }
 
+// This read-only operation is available on the private host pipe only.
+// Recompute the stamp just before dispatch. A page change during a remote
+// review must not redirect input to a new document or a replacement button.
+async function reviewTargets(contents, steps) {
+  const targets = steps.map(({ action, x, y, endX, endY, element }) => ({
+    action,
+    x,
+    y,
+    endX,
+    endY,
+    element,
+  }))
+  const view = await examine(contents, { action: 'reviewTargets', targets })
+  const stamp = createHash('sha256')
+    .update(JSON.stringify([targets, view]))
+    .digest('hex')
+  return { origin: view.origin, targets: view.targets, stamp }
+}
+
 export async function operate(contents, plan, size) {
   const send = (name, fields) => contents.debugger.sendCommand(name, fields)
   const mouse = (type, x, y, fields = {}) =>
@@ -270,6 +340,9 @@ export async function operate(contents, plan, size) {
   try {
     const startPage = contents.getURL()
     const documentId = contents.mainFrame.routingId
+    if (plan.action === 'reviewTargets') return await reviewTargets(contents, plan.targets)
+    if (plan.reviewStamp && (await reviewTargets(contents, steps)).stamp !== plan.reviewStamp)
+      return fail('The target changed during review. Observe the page again before sending input.')
     for (const step of steps) {
       if (
         step.action !== 'wait' &&

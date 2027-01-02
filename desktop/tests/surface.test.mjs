@@ -113,3 +113,52 @@ test('a failed screenshot preserves the count and never replays the input', asyn
   assert.equal(sent.filter(([, params]) => params.type === 'mousePressed').length, 1)
   assert.equal(sent.at(-1)[0], 'Page.captureScreenshot')
 })
+
+test('a preflight only reports the origin and selected labels, with no value or page content', async () => {
+  const step = { action: 'fill', element: 'w3', value: 'proposed text' }
+  const targets = [{ role: 'text', label: 'Task' }]
+  const { contents, sent } = page(async (_world, [script]) => {
+    assert.doesNotMatch(script.code, /proposed text/)
+    return { origin: 'https://example.org', epoch: 'doc-1', ids: ['w3'], targets }
+  })
+  const receipt = await operate(contents, { action: 'reviewTargets', targets: [step] }, size)
+  assert.deepEqual(receipt, { origin: 'https://example.org', targets, stamp: receipt.stamp })
+  assert.match(receipt.stamp, /^[a-f0-9]{64}$/)
+  assert.deepEqual(sent, [])
+})
+
+test('reviewed input stops if the origin, document, target, label or coordinates changed', async () => {
+  const before = {
+    origin: 'https://example.org',
+    epoch: 'doc-1',
+    ids: ['w3'],
+    targets: [{ role: 'button', label: 'Review' }],
+  }
+  const step = { action: 'click', x: 30, y: 39 }
+  let live = before
+  const { contents, sent } = page(async () => live)
+  const { stamp: reviewStamp } = await operate(
+    contents,
+    { action: 'reviewTargets', targets: [step] },
+    size,
+  )
+  for (const patch of [
+    { origin: 'https://other.example.org' },
+    { epoch: 'doc-2' },
+    { ids: ['w4'] },
+    { targets: [{ role: 'button', label: 'Submit' }] },
+  ]) {
+    live = { ...before, ...patch }
+    const result = await operate(contents, { ...step, reviewStamp }, size)
+    assert.match(result.error, /target changed/)
+    assert.equal(result.completed, 0)
+  }
+  live = before
+  assert.match(
+    (await operate(contents, { ...step, reviewStamp, y: 45 }, size)).error,
+    /target changed/,
+  )
+  assert.deepEqual(sent, [])
+  assert.equal((await operate(contents, { ...step, reviewStamp }, size)).completed, 1)
+  assert.equal(sent.filter(([, p]) => p.type === 'mousePressed').length, 1)
+})

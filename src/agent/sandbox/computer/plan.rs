@@ -58,6 +58,13 @@ pub(crate) struct Step {
 pub(crate) struct Plan {
     #[serde(flatten)]
     pub single: Step,
+    // Set only by the desktop parent, never by deserializing a tool call.
+    #[serde(
+        rename = "reviewStamp",
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) review_stamp: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
     #[serde(default)]
@@ -289,6 +296,13 @@ mod tests {
             json!({"action":"batch","window":"41:72","steps":[{"action":"key","value":"tab"},{"action":"focus"}]})
         ));
         assert!(!valid(json!({"action":"request-screen"})));
+        assert!(!valid(json!({"action":"reviewTargets","window":"web"})));
+        assert!(!valid(
+            json!({"action":"click","window":"web","x":1,"y":1,"review_stamp":"fake"})
+        ));
+        assert!(!valid(
+            json!({"action":"click","window":"web","x":1,"y":1,"reviewStamp":"fake"})
+        ));
         assert!(valid(
             json!({"action":"batch","window":"27:81","capture":true,"steps":[{"action":"drag","x":3,"y":4,"endX":99,"endY":8},{"action":"key","value":"cmd+a"},{"action":"type","value":"你好🦜"},{"action":"wait","ms":100}]})
         ));

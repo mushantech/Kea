@@ -48,6 +48,41 @@ async fn execute(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Ask the task's own renderer what the proposed targets point to. Only
+/// control labels and the origin leave the desktop. Never send a screenshot,
+/// page body, field value, URL path or the local stamp to the reviewer.
+pub(in crate::agent) async fn review_targets(
+    plan: &mut Plan,
+    window: &mut surface::Window,
+) -> Result<Option<Value>> {
+    if !window.started() || plan.window.as_deref() != Some("web") || plan.action() == "screenshot" {
+        return Ok(None);
+    }
+    let steps = if plan.steps.is_empty() {
+        std::slice::from_ref(&plan.single)
+    } else {
+        &plan.steps
+    };
+    let mut targets = serde_json::to_value(steps).map_err(|_| INVALID)?;
+    for target in targets.as_array_mut().ok_or(INVALID)? {
+        target.as_object_mut().ok_or(INVALID)?.remove("value");
+    }
+    let result = window
+        .run(json!({"window":"web","action":"reviewTargets","targets":targets}))
+        .await?;
+    let stamp = result["stamp"].as_str().ok_or(INVALID)?;
+    let origin = result["origin"].as_str().ok_or(INVALID)?;
+    let targets = result["targets"].as_array().ok_or(INVALID)?;
+    ensure(
+        stamp.len() == 64
+            && stamp.bytes().all(|c| c.is_ascii_hexdigit())
+            && !origin.is_empty()
+            && targets.len() == steps.len(),
+    )?;
+    plan.review_stamp = Some(stamp.to_owned());
+    Ok(Some(json!({"origin":origin,"targets":targets})))
+}
+
 pub(in crate::agent) async fn run(
     ws: &Workspace,
     plan: &Plan,

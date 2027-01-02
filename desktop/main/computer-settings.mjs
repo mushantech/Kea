@@ -62,19 +62,31 @@ async function testWindow(BrowserWindow, session) {
     if (first.controls?.length !== 3) throw Error()
     const [field, option, button] = first.controls
     const opened = performance.now()
+    stage = 'checking the review targets'
+    const steps = [
+      { action: 'fill', element: field.element, value: 'Kea 蓝鹦鹉' },
+      { action: 'fill', element: option.element, value: 'Osaka' },
+      { action: 'press', element: button.element },
+    ]
+    const review = await surfaces.run(
+      id,
+      {
+        action: 'reviewTargets',
+        window: 'web',
+        targets: steps.map(({ action, element }) => ({ action, element })),
+      },
+      root,
+    )
+    if (
+      !review.stamp ||
+      review.origin !== new URL(root).origin ||
+      review.targets[2].label !== 'Confirm'
+    )
+      throw Error()
     stage = 'filling the form and capturing the result'
     const next = await surfaces.run(
       id,
-      {
-        action: 'batch',
-        window: 'web',
-        capture: true,
-        steps: [
-          { action: 'fill', element: field.element, value: 'Kea 蓝鹦鹉' },
-          { action: 'fill', element: option.element, value: 'Osaka' },
-          { action: 'press', element: button.element },
-        ],
-      },
+      { action: 'batch', window: 'web', capture: true, steps, reviewStamp: review.stamp },
       root,
     )
     if (next.completed !== 3) throw Error()

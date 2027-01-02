@@ -204,7 +204,7 @@ impl Task<'_> {
                 .then(|| ctx.publish(&self.ws));
             let mut images = vec![];
             let batch = (response.calls.len() > 1).then(|| response.calls[0].id.clone());
-            for (index, (call, action)) in response.calls.into_iter().zip(actions).enumerate() {
+            for (index, (call, mut action)) in response.calls.into_iter().zip(actions).enumerate() {
                 tokio::task::yield_now().await;
                 let name = call.name();
                 let mut event = json!({"kind":"tool","turn":step,"index":index,"name":name});
@@ -247,7 +247,8 @@ impl Task<'_> {
                     None
                 };
                 let (denied, local) = if self.options.approve {
-                    self.approval(goal, step, index, &call, &action, &ctx).await
+                    self.approval(goal, (step, index), &call, &mut action, &ctx, &mut surface)
+                        .await
                 } else {
                     (None, false)
                 };

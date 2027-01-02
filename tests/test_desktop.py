@@ -217,6 +217,65 @@ class Desktop(unittest.TestCase):
         self.assertTrue(json.loads(self.seen[-1]["messages"][-1]["content"])["denied"])
         self.assertEqual(self.control(self.cfg)["kind"],"updated")
 
+    def test_input_review_resolves_only_selected_web_targets_before_dispatch(self):
+        self.close(self.process)
+        self.start(allow_surface=True)
+        self.action("access", access="approve")
+        browse = dict(action="browse", value="https://board.invalid/")
+        plan = dict(action="fill", window="web", element="w1", value="example")
+        self.replies.extend([
+            tool(call("computer", browse)), verdict("approve"),
+            tool(call("computer", plan, "fill")), verdict("approve"), text("Entered."),
+        ])
+        self.send("Open the test board and fill the field.")
+        opening = self.response()
+        self.assertEqual(opening["command"]["action"], "browse")
+        lookup = self.control({"surfaceReply": opening["id"],
+                               "result": {"window": "web", "text": "unrelated-page-body"}})
+        self.assertEqual(lookup["window"], opening["window"])
+        self.assertEqual(lookup["command"], dict(action="reviewTargets", window="web",
+                                                 targets=[dict(action="fill", element="w1")]))
+        fields = dict(origin="https://board.invalid", targets=[dict(role="text", label="Name")])
+        stamp = "3a" * 32
+        sending = self.control({"surfaceReply": lookup["id"],
+                                "result": dict(**fields, stamp=stamp, text="private-text")})
+        self.assertEqual(sending["command"], dict(**plan, capture=False, reviewStamp=stamp))
+        closed = self.control({"surfaceReply": sending["id"],
+                               "result": {"window": "web", "completed": 1}})
+        self.assertTrue(closed["close"])
+        entry = self.wait()
+        self.assertEqual(entry["answer"], "Entered.")
+        self.assertEqual(len(self.seen), 5)
+        review = json.loads(self.seen[3]["messages"][1]["content"])
+        self.assertEqual(review["untrustedWebTargets"], fields)
+        self.assertEqual(json.loads(review["proposal"]["function"]["arguments"]), plan)
+        self.assertNotIn("private-text", json.dumps(self.seen))
+        self.assertNotIn("unrelated-page-body", json.dumps(self.seen[3]))
+        self.assertNotIn(stamp, json.dumps([self.seen, entry]))
+        self.assertNotIn("tools", self.seen[3])
+
+    def test_failed_web_target_lookup_blocks_input_without_a_paid_review(self):
+        self.close(self.process)
+        self.start(allow_surface=True)
+        self.action("access", access="approve")
+        self.replies.extend([
+            tool(call("computer", dict(action="browse", value="https://test.invalid/"))),
+            verdict("approve"),
+            tool(call("computer", dict(action="click", window="web", x=20, y=10), "click")),
+            text("Target unavailable."),
+        ])
+        self.send("Review the test order.")
+        opening = self.response()
+        lookup = self.control({"surfaceReply": opening["id"], "result": {"window": "web"}})
+        self.assertEqual(lookup["command"]["action"], "reviewTargets")
+        closed = self.control({"surfaceReply": lookup["id"], "result": {"error": "Stale"}})
+        self.assertTrue(closed["close"])
+        entry = self.wait()
+        self.assertEqual([item["allowed"] for item in entry["events"] if item["kind"] == "approval"],
+                         [True, False])
+        self.assertEqual(len(self.seen), 4)
+        self.assertFalse(json.loads(self.seen[-1]["messages"][-1]["content"])["executed"])
+
     def test_desktop_window_pixels_are_transient_and_steps_survive(self):
         self.close(self.process)
         self.start(allow_surface=True)
