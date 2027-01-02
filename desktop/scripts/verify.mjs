@@ -139,17 +139,29 @@ async function packaged(exe) {
 
 async function launch(exe) {
   const environment = { ...process.env, HOME: home, USERPROFILE: home, KEA_HOME: data }
+  // Hosted Windows runners have no GPU. Collect only known diagnostic codes
+  // from this isolated test process, never application output or provider data.
+  const diagnostics = new Set()
+  const observe = (chunk) => {
+    const matches = String(chunk).match(
+      /\b(?:ERR_[A-Z0-9_]+|E[A-Z]{3,20}|(?:Type|Reference|Syntax|Range)Error|Failed to initialize Kea|DevTools listening|GPU process exited|FATAL|ASAR Integrity Violation|UnhandledPromiseRejectionWarning|[A-Za-z0-9_-]+\.mjs:\d+:\d+)\b/g,
+    )
+    if (matches) for (const code of matches) diagnostics.add(code)
+  }
   const child = spawn(
     exe,
     [
       ...(process.argv.includes('--dev') ? [join(import.meta.dirname, '..')] : []),
+      ...(windows ? ['--disable-gpu', '--enable-logging=stderr'] : []),
       '--user-data-dir=' + user,
       '--use-mock-keychain',
       '--remote-debugging-port=0',
       '--remote-debugging-address=127.0.0.1',
     ],
-    { cwd: home, env: environment, stdio: 'ignore', windowsHide: true },
+    { cwd: home, env: environment, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
   )
+  child.stderr.on('data', observe)
+  child.stdout.on('data', observe)
   const closed = once(child, 'exit')
   async function cleanup() {
     if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL')
@@ -159,23 +171,32 @@ async function launch(exe) {
     let port
     for (let i = 0; i < 200; i++) {
       if (child.exitCode !== null) throw Error('Kea exited before opening a window.')
-      port = (await readFile(join(user, 'DevToolsActivePort'), 'utf8').catch(() => '')).split(
-        '\n',
-      )[0]
+      port = (await readFile(join(user, 'DevToolsActivePort'), 'utf8').catch(() => ''))
+        .split('\n')[0]
+        .trim()
       if (port && /^\d+$/.test(port)) break
       await delay(100)
     }
-    assert(port, 'No debugging endpoint for isolated app acceptance.')
+    assert(/^\d+$/.test(port), 'No debugging endpoint for isolated app acceptance.')
     console.log('Connecting to disposable installation')
     // Attaching while Chromium is moving the sandboxed chat to its own
     // renderer can leave CDP looking at the pre-navigation frame tree.
     const endpoint = 'http://127.0.0.1:' + port
     let ready = false
-    for (let i = 0; i < 200 && !ready; i++) {
+    const start = Date.now()
+    while (!ready && Date.now() - start < 35000) {
       if (child.exitCode !== null) throw Error('Kea exited during startup.')
-      const pages = await fetch(endpoint + '/json/list', { signal: AbortSignal.timeout(1500) })
+      const pages = await fetch(endpoint + '/json/list', {
+        signal: AbortSignal.timeout(4000),
+        headers: { connection: 'close' },
+      })
         .then((r) => r.json())
-        .catch(() => [])
+        .catch((err) => {
+          diagnostics.add(err.cause?.code || err.name)
+          return []
+        })
+      for (const page of pages)
+        diagnostics.add(page.type + '/' + page.url.split(':')[0].slice(0, 8))
       ready = pages.some(
         (p) =>
           p.type === 'page' &&
@@ -218,6 +239,34 @@ async function launch(exe) {
       },
     }
   } catch (error) {
+    if (windows && child.exitCode === null) {
+      try {
+        // Read only the application error category, never the dialog text.
+        const code = [
+          'Add-Type -AssemblyName UIAutomationClient',
+          '$automation = [System.Windows.Automation.AutomationElement]',
+          '$condition = [System.Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty,' +
+            child.pid +
+            ')',
+          '$roots = $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)',
+          'foreach ($window in $roots) {',
+          '  Write-Output $window.Current.ClassName',
+          '  foreach ($item in $window.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)) {',
+          '    [regex]::Matches($item.Current.Name,"ERR_[A-Z0-9_]+|\\w+Error|[a-zA-Z0-9_-]+\\.mjs:\\d+:\\d+|Kea could not open|unhandled exception|Javascript error") | ForEach-Object { Write-Output $_.Value }',
+          '  }',
+          '}',
+        ].join('\n')
+        console.log(
+          'Isolated window status',
+          execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', code], {
+            encoding: 'utf8',
+            timeout: 8000,
+            stdio: 'pipe',
+          }).slice(0, 480),
+        )
+      } catch {}
+    }
+    console.log('App diagnostics', [...diagnostics].slice(0, 40))
     await cleanup()
     throw error
   }
