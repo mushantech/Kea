@@ -104,13 +104,13 @@ function createNavigation({ api, select, notify, post, draftOf, state }) {
     if (selected) sync()
   })
   return {
-    async init() {
+    async init(openIndex) {
       await state.restore()
       for (const [key, options] of Object.entries(allowed)) {
         const value = state.read(key)
         if (options.includes(value)) prefs[key] = value
       }
-      await refresh()
+      await openIndex(refresh)
       await fromHash()
     },
     sync,

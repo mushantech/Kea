@@ -242,8 +242,41 @@ async function test() {
     if (name === 'access' && id === 'full') page.once('dialog', (d) => d.accept())
     await frame.locator('#items [data-id="' + id + '"]').click()
   }
+  // Fail the index twice before the first frame exists. Advance the
+  // heartbeat deadline later without sleeping through three missed beats.
+  await page.addInitScript(() => {
+    if (window !== top || location.pathname !== '/' || sessionStorage.getItem('recovery-tested'))
+      return
+    sessionStorage.setItem('recovery-tested', '1')
+    const fetch = window.fetch
+    const timeout = window.setTimeout
+    const net = (window.networkTest = { reads: 0, streams: 0, closed: 0, writes: 0 })
+    window.fetch = async (url, options) => {
+      if (url === '/api/sessions') {
+        if (options?.method === 'POST') net.writes++
+        else if (++net.reads === 1) throw new TypeError('Local service offline')
+        else if (net.reads === 2) return new Response('{}', { status: 503 })
+      }
+      if (url === '/api/stream/default') {
+        net.streams++
+        options.signal.addEventListener('abort', () => net.closed++, { once: true })
+      }
+      return fetch(url, options)
+    }
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms === 45000) net.missHeartbeats = fn
+      return timeout(fn, ms, ...args)
+    }
+  })
   await page.goto(host)
+  await page.locator('#notice').filter({ hasText: 'Connecting to Kea' }).waitFor()
   await ready()
+  const initialNetwork = await page.evaluate(() => ({
+    reads: networkTest.reads,
+    writes: networkTest.writes,
+  }))
+  assert(initialNetwork.reads >= 3)
+  assert.equal(initialNetwork.writes, 0)
   assert(!JSON.stringify(await page.content()).includes(key))
   async function belowInput() {
     await frame.locator('#toolbar').waitFor()
@@ -314,6 +347,13 @@ async function test() {
   await prompt.fill('下一条草稿')
   await sleep(110)
   await shot(page, 'streaming')
+  await page.evaluate(() => networkTest.missHeartbeats())
+  await page.waitForFunction(() => networkTest.closed === 1 && networkTest.streams === 2)
+  await readyWhenRunning()
+  await frame.locator('#outbox').getByText('Resume', { exact: true }).waitFor()
+  assert.equal(await prompt.inputValue(), '下一条草稿')
+  assert.equal(await frame.locator('.user').count(), 1)
+  assert.equal(calls, 1)
   await frame.locator('#steer').click()
   await frame.locator('#redirect:modal').waitFor()
   await shot(page, 'restart-editor')
@@ -576,7 +616,7 @@ async function test() {
   await page.keyboard.press('Escape')
   assert.equal(errors.length, 0)
   console.log(
-    'PASS browser · model discovery · streamed partial reply · refresh and draft · cancellation · permission switch, host + isolated tools · desktop status · folder + session switch · archive/restore · personal UI · recovery',
+    'PASS browser · offline startup · lost acknowledgment · missed heartbeats · model discovery · streamed partial reply · refresh and draft · cancellation · permission switch, host + isolated tools · desktop status · folder + session switch · archive/restore · personal UI · recovery',
   )
 }
 test()

@@ -143,7 +143,7 @@ kea harness restore initial
 
 编辑导出的 `main.rs` 和 `cases.json` 后再测试。`test` 只比较。没有可复现收益时，`test` 和 `evolve` 返回非零状态。可选的 `improve.rs` 可以改进下一代优化过程，宿主与冻结优化器做对照并重放结果。恢复指定 Git 版本会追加恢复记录。合成样例上的改善只说明这批样例有效。真实项目效果仍需后续任务和用户反馈验证。详见[实验设计](docs/learning.md)和[方法契约](src/agent/harness/README.md)。
 
-## 0.4.1 升级与回退
+## 升级与回退
 
 从本仓库安装后，使用 `git pull --ff-only` 和 `./install.sh` 更新。先等正在运行的任务结束，保存草稿和个人界面的本地修改。关闭旧服务后重新运行 `kea web`，使用它显示的新地址。刷新旧进程的页面不会更新后端。
 

@@ -221,6 +221,43 @@ class Desktop(unittest.TestCase):
         self.assertIn("Prior checkpoint", json.dumps(self.seen[5]))
         self.assertIn("proof", json.dumps(self.seen[5]))
 
+    def test_killed_service_cannot_replay_a_completed_write_or_inherit_full_access(self):
+        arrived, release = threading.Event(), threading.Event()
+
+        def in_flight():
+            arrived.set()
+            release.wait(12)
+            return text("Stale response after interruption.")
+
+        self.action("work", work="persistent")
+        self.action("access", access="full")
+        self.replies.extend([tool(call("bash", {"script": "printf once >> receipt"})), in_flight,
+                             text("Checked the saved result."), verdict("complete")])
+        task = self.send("Write to receipt once. Verify the result.")
+        try:
+            self.assertTrue(arrived.wait(8))
+            self.assertEqual((self.project / "receipt").read_text(), "once")
+            self.process.kill()
+            log = "".join(self.process.communicate(timeout=8))
+            self.assertNotIn(self.key, log)
+        finally:
+            release.set()
+        self.start()
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot["access"], "sandbox")
+        self.assertIsNone(snapshot["active"])
+        self.assertEqual(snapshot["history"][-1]["status"], "interrupted")
+        self.assertEqual(len(self.seen), 2)
+        self.action("resume", id=secrets.token_hex(16), access=self.access, **{"from": task})
+        resumed = self.wait()
+        self.assertEqual(resumed["stats"]["outcome"], "complete")
+        self.assertEqual(resumed["resumes"], task)
+        self.assertNotIn("Stale response", json.dumps(self.seen[2]))
+        self.assertIn("Prior checkpoint", json.dumps(self.seen[2]))
+        self.assertIn("printf once", json.dumps(self.seen[2]))
+        self.assertEqual((self.project / "receipt").read_text(), "once")
+        self.assertEqual(len(self.seen), 4)
+
     def test_manual_retry_duplicate_sends_and_refresh_dont_repeat_side_effects(self):
         self.action("access", access="full")
         self.replies.extend([tool(call("bash", {"script":"printf once >> proof"})),

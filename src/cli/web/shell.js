@@ -127,6 +127,41 @@ function notify(message) {
   $('notice').textContent = message
   if (message) timer = setTimeout(() => notify(''), 6500)
 }
+function waitForConnection(delay, signal) {
+  return new Promise((resolve) => {
+    function wake() {
+      clearTimeout(timeout)
+      removeEventListener('online', wake)
+      signal?.removeEventListener('abort', wake)
+      resolve()
+    }
+    const timeout = setTimeout(wake, delay)
+    addEventListener('online', wake, { once: true })
+    signal?.addEventListener('abort', wake, { once: true })
+    if (signal?.aborted) wake()
+  })
+}
+function transient(error) {
+  return (
+    error instanceof TypeError ||
+    error.name === 'TimeoutError' ||
+    [408, 502, 503, 504].includes(error.status)
+  )
+}
+async function openIndex(refresh) {
+  // Only retry the read. Creating a first chat is a separate operation.
+  for (let delay = 500; ; delay = Math.min(delay * 2, 5000)) {
+    try {
+      await refresh()
+      notify('')
+      return
+    } catch (error) {
+      if (!transient(error)) throw error
+      notify('Connecting to Kea… Your chats will open when the local service responds.')
+      await waitForConnection(delay)
+    }
+  }
+}
 async function api(path, body, signal) {
   const options = { headers, signal, cache: 'no-store', redirect: 'error', credentials: 'omit' }
   if (body)
@@ -146,13 +181,24 @@ async function api(path, body, signal) {
   let res
   for (let i = 0; ; i++) {
     try {
+      if (!signal && (retryable || (!body && path === 'sessions')))
+        options.signal = AbortSignal.timeout(15000)
       res = await fetch('/api/' + path, options)
+      if (!res.ok) {
+        const detail = await res.json().catch(() => null)
+        throw Object.assign(
+          Error(detail?.error || 'Local request failed. Check Kea and try again.'),
+          {
+            status: res.status,
+          },
+        )
+      }
       if (i && $('notice').textContent === checking) notify('')
-      break
+      return res
     } catch (error) {
-      if (!(error instanceof TypeError) || !retryable || i >= 3) throw error
+      if (!transient(error) || !retryable || i >= 3) throw error
       notify(checking)
-      await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** i))
+      await waitForConnection(400 * 2 ** i)
       if (
         original.session !== session ||
         original.port !== port ||
@@ -162,11 +208,6 @@ async function api(path, body, signal) {
         throw error
     }
   }
-  if (!res.ok) {
-    const detail = await res.json().catch(() => null)
-    throw Error(detail?.error || 'Local request failed. Check the terminal and try again.')
-  }
-  return res
 }
 const post = (message) => port?.postMessage(message)
 function accept(event) {
@@ -216,9 +257,20 @@ function accept(event) {
 }
 async function follow(signal) {
   // Reconnect by reading a fresh, atomic snapshot. Never repeat a POST.
+  let delay = 600
   while (!signal.aborted) {
+    // Each idle stream emits a newline every 15 seconds. Even a socket
+    // that never closes must release its reader if those heartbeats stop.
+    const stream = new AbortController()
+    const attempt = AbortSignal.any([signal, stream.signal])
+    let watchdog
+    function heartbeat() {
+      clearTimeout(watchdog)
+      watchdog = setTimeout(() => stream.abort(), 45000)
+    }
     try {
-      const response = await api('stream/' + session, null, signal)
+      heartbeat()
+      const response = await api('stream/' + session, null, attempt)
       if (signal.aborted) return
       const decoder = new TextDecoder()
       let tail = ''
@@ -226,7 +278,9 @@ async function follow(signal) {
       while (!signal.aborted) {
         const { value, done } = await reader.read()
         if (done) break
-        if (signal.aborted) return
+        if (attempt.aborted) break
+        heartbeat()
+        delay = 600
         tail += decoder.decode(value, { stream: true })
         let nl
         while ((nl = tail.indexOf('\n')) >= 0) {
@@ -235,22 +289,18 @@ async function follow(signal) {
           if (line) accept(JSON.parse(line))
         }
       }
-    } catch {}
+    } catch {
+      // A failed read or missed heartbeat is recovered from a fresh snapshot.
+    } finally {
+      clearTimeout(watchdog)
+      stream.abort()
+    }
     if (signal.aborted) return
     connected = false
     notify('Reconnecting to the local session…')
     post({ kind: 'disconnected' })
-    await new Promise((resolve) => {
-      function wake() {
-        clearTimeout(timeout)
-        removeEventListener('online', wake)
-        signal.removeEventListener('abort', wake)
-        resolve()
-      }
-      const timeout = setTimeout(wake, 1200)
-      addEventListener('online', wake, { once: true })
-      signal.addEventListener('abort', wake, { once: true })
-    })
+    await waitForConnection(delay, signal)
+    delay = Math.min(delay * 2, 5000)
   }
 }
 function reconnect() {
@@ -321,7 +371,7 @@ async function act(message) {
     if (target !== session) return
     notify(error.message)
     post({ kind: 'rejected', id: message.id, message: error.message })
-    if (error instanceof TypeError) reconnect()
+    if (transient(error)) reconnect()
   }
 }
 addEventListener('message', (event) => {
@@ -373,7 +423,10 @@ const sessionApi = createSessionApi({
   inspect: (view) => post({ kind: 'inspect', view }),
   current: () => ({ session, access: current.access, port }),
 })
-sidebar.init().catch((e) => notify(e.message))
+sidebar.init(openIndex).catch((e) => {
+  notify(e.message)
+  $('recovery').hidden = false
+})
 addEventListener('pagehide', () => connection?.abort())
 addEventListener('pageshow', (e) => {
   if (e.persisted && ready) reconnect()
