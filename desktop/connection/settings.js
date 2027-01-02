@@ -166,6 +166,11 @@ $('computer-test').onclick = async () => {
   text(report, 'Checking the sample form…')
   try {
     const result = await host.computer('test')
+    if (result.failedAt) {
+      report.dataset.pass = 'false'
+      text(report, 'Stopped while ' + result.failedAt + '. Reopen Kea and try again.')
+      return
+    }
     if (!Number.isFinite(result.startup) || !Number.isFinite(result.elapsed)) throw Error()
     report.dataset.pass = 'true'
     text(

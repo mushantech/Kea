@@ -54,11 +54,15 @@ async function testWindow(BrowserWindow, session) {
   const root = 'https://kea-check.invalid/'
   const start = performance.now()
   let timer
+  let stage = 'opening the browser'
   async function test() {
     const first = await surfaces.run(id, { action: 'browse', value: root }, root)
-    if (first.error || first.controls?.length !== 3) throw Error()
+    if (first.error) throw Error()
+    stage = 'reading form controls'
+    if (first.controls?.length !== 3) throw Error()
     const [field, option, button] = first.controls
     const opened = performance.now()
+    stage = 'filling the form and capturing the result'
     const next = await surfaces.run(
       id,
       {
@@ -73,12 +77,11 @@ async function testWindow(BrowserWindow, session) {
       },
       root,
     )
-    if (
-      next.completed !== 3 ||
-      !next.text?.includes('Verified one submission') ||
-      !next.jpeg?.startsWith('/9j/')
-    )
-      throw Error()
+    if (next.completed !== 3) throw Error()
+    stage = 'checking the form receipt'
+    if (!next.text?.includes('Verified one submission')) throw Error()
+    stage = 'checking the screenshot'
+    if (!next.jpeg?.startsWith('/9j/')) throw Error()
     return { startup: Math.round(opened - start), elapsed: Math.round(performance.now() - opened) }
   }
   try {
@@ -89,7 +92,7 @@ async function testWindow(BrowserWindow, session) {
       }),
     ])
   } catch {
-    throw new Error('The background window check did not finish. Reopen Kea and try again.')
+    return { failedAt: stage }
   } finally {
     clearTimeout(timer)
     surfaces.closeAll()

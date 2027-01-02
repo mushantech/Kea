@@ -57,6 +57,9 @@ export function createSurfaces(BrowserWindow, session, localFixture) {
       skipTaskbar: true,
       webPreferences: {
         session: profile,
+        // A hidden Windows HWND can stop presenting frames on software-only
+        // desktops. Keep the page compositor independent of window visibility.
+        offscreen: process.platform === 'win32',
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,

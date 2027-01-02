@@ -211,7 +211,10 @@ async function ui({ start, user, api, key, calls, discovery }) {
     await frame.locator('#input').fill('Check Bash, Git and desktop status.')
     await frame.locator('#input').press('Enter')
     try {
-      await frame.getByText('Goal checked', { exact: true }).waitFor({ timeout: 60000 })
+      await frame
+        .locator('#conversation')
+        .getByText('Goal checked', { exact: true })
+        .waitFor({ timeout: 60000 })
     } catch (error) {
       console.log(
         'Interrupted after fixture request',
@@ -234,7 +237,7 @@ async function ui({ start, user, api, key, calls, discovery }) {
     await frame.locator('#input:enabled').fill('Fill and verify the local sample form once.')
     await frame.locator('#input').press('Enter')
     await frame.getByText('Form confirmed once.', { exact: true }).waitFor({ timeout: 30000 })
-    await frame.getByText('Goal checked', { exact: true }).nth(1).waitFor()
+    await frame.locator('#conversation').getByText('Goal checked', { exact: true }).nth(1).waitFor()
     assert.equal(calls(), 16)
     const sequence = frame.locator('summary').filter({ hasText: 'fill → click → press' })
     await sequence.waitFor()

@@ -20,7 +20,16 @@ struct DesktopWindow {
     let title: String
     let frame: CGRect
     var id: String { "\(owner):\(number)" }
-    var front: Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == owner }
+    var front: Bool {
+        // NSWorkspace can cache the previous app while a synchronous input
+        // batch is running. Query the target directly where permission allows.
+        if AXIsProcessTrusted() {
+            let app = AXUIElementCreateApplication(owner)
+            AXUIElementSetMessagingTimeout(app, 0.12)
+            if let active = attribute(app, kAXFrontmostAttribute) as? Bool { return active }
+        }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == owner
+    }
 
     static func visible() -> [DesktopWindow] {
         let info =
@@ -52,7 +61,8 @@ struct DesktopWindow {
             .prefix(64).map { item in
                 var summary: Object = [
                     "window": item.id, "app": item.app, "width": Int(item.frame.width),
-                    "height": Int(item.frame.height), "frontApp": item.front,
+                    "height": Int(item.frame.height),
+                    "frontApp": NSWorkspace.shared.frontmostApplication?.processIdentifier == item.owner,
                 ]
                 // An unfiltered inventory does not disclose documents or browser titles.
                 if !query.isEmpty { summary["title"] = String(item.title.prefix(160)) }
@@ -102,6 +112,10 @@ struct DesktopWindow {
             _ = app.activate(options: [.activateIgnoringOtherApps])
         }
         if AXIsProcessTrusted(), let root = try? accessibilityWindow() {
+            let application = AXUIElementCreateApplication(owner)
+            AXUIElementSetMessagingTimeout(application, 0.25)
+            _ = AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            _ = AXUIElementSetAttributeValue(root, kAXMainAttribute as CFString, kCFBooleanTrue)
             _ = AXUIElementPerformAction(root, kAXRaiseAction as CFString)
         }
         for _ in 0..<12 {
