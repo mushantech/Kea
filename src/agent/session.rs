@@ -30,7 +30,7 @@ const RESERVED: Problem = Problem(
     StatusCode::BAD_REQUEST,
     "Choose a dedicated project outside the agent's state, home and runtime directories.",
 );
-const MAX_STATE: u64 = 128 * 1024 * 1024;
+pub(super) const MAX_STATE: u64 = 128 * 1024 * 1024;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +46,9 @@ fn read(path: &Path) -> Result<State> {
     let mut state: State =
         serde_json::from_slice(&storage::read(path, MAX_STATE)?).map_err(|_| STORAGE)?;
     state.normalize()?;
+    if let Some(last) = state.entries.last_mut() {
+        super::steering::restore(path, last)?;
+    }
     Ok(state)
 }
 fn write(path: &Path, state: &State) -> Result<()> {
@@ -327,7 +330,9 @@ impl Session {
             }
         }
         self.state.entries.push(entry);
-        self.save()
+        self.save()?;
+        options.steering.start(&self.path, id);
+        Ok(())
     }
     pub fn finish(
         &mut self,
@@ -360,7 +365,9 @@ impl Session {
                 last["message"] = json!(e.1);
             }
         }
-        self.save()
+        self.save()?;
+        super::steering::retire(&self.path);
+        Ok(())
     }
 }
 

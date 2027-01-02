@@ -74,7 +74,7 @@ The chat shows local elapsed time and completed actions. This excludes model lat
 
 ## During a reply
 
-- Press **Enter** or click **Steer** to add a message to the running turn. The message appears immediately and reaches the agent on its next call. An in-flight action can still finish. Use **Stop** to interrupt it.
+- Press **Enter** or click **Steer** to add a message to the running turn. The host saves the message before acknowledging it. It appears immediately and reaches the agent on its next call. If the service exits in between, the correction remains in the interrupted transcript and is included when you resume. An in-flight action can still finish. Use **Stop** to interrupt it.
 - Choose **Queue** for a separate request. Restored queues start paused. A fork shares the selected project and can chat independently. Concurrent Bash and browser operations in the same project wait their turn. A waiting operation can be cancelled.
 - Use the folder button beside a file to select it in Finder or File Explorer. Use the header refresh button, **⌘R** or **Ctrl+R** to load a personal UI change. The **Interface updated** banner also offers **Refresh** or **Later**. A refresh reconnects to the same task. Reopen the app to load a new native build.
 

@@ -706,6 +706,36 @@ chmod +x "$KEA_PROJECT_TOOLS/bin/cat" """})),text("Prepared.")])
         self.assertIn("Prior checkpoint", json.dumps(self.seen[5]))
         self.assertIn("proof", json.dumps(self.seen[5]))
 
+    def test_pending_steer_survives_process_loss_before_the_next_model_boundary(self):
+        arrived, release = threading.Event(), threading.Event()
+        def hold():
+            arrived.set()
+            release.wait(12)
+            return text("Never committed.")
+        self.action("work",work="persistent")
+        self.replies.extend([hold,text("Resumed with both messages."),verdict("complete")])
+        task=self.send("Remember the first instruction.")
+        follow=dict(target=task,id=secrets.token_hex(16),text="Use the second instruction too.",access=self.access)
+        try:
+            self.assertTrue(arrived.wait(6))
+            self.action("steer",**follow)
+            self.action("steer",**follow)
+            self.process.kill()
+            self.assertNotIn(self.key,"".join(self.process.communicate(timeout=8)))
+        finally:
+            release.set()
+        self.start()
+        interrupted=self.request("read/demo/original")["history"][-1]
+        self.assertEqual(interrupted["status"],"interrupted")
+        self.assertEqual([e["text"] for e in interrupted.get("events",[]) if e["kind"]=="steer"], [follow["text"]])
+        self.action("steer",**follow)
+        self.assertEqual(len(self.seen),1)
+        self.action("resume",id=secrets.token_hex(16),access=self.access,**{"from":task})
+        self.assertEqual(self.wait()["answer"],"Resumed with both messages.")
+        self.assertEqual(json.dumps(self.seen[1]["messages"]).count(follow["text"]),1)
+        self.assertEqual(self.request("read/demo/original")["history"][-2],interrupted)
+        self.assertFalse((self.home/"sessions/demo/steering.json").exists())
+
     def test_crash_separates_the_original_journal_from_the_selected_working_set(self):
         arrived, release = threading.Event(), threading.Event()
         removed = secrets.token_hex(12)
