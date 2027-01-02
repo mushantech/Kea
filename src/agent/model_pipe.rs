@@ -35,7 +35,6 @@ pub(super) async fn serve<T, F: Future<Output = Result<Turn>>>(
     tools: &Path,
     run: impl Future<Output = Result<T>>,
     query: impl Fn(String) -> F,
-    tokens: &mut Option<u64>,
 ) -> Result<T> {
     let _files = Files(tools);
     #[cfg(unix)]
@@ -97,9 +96,6 @@ exec curl.exe -q -fsS --noproxy '*' --config "$(dirname "$0")/model.curl" --data
                 _=reply.closed()=>continue,
                 value=query(text)=>value,
             };
-            *tokens = tokens
-                .zip(response.as_ref().ok().and_then(|t| t.tokens))
-                .and_then(|(a, b)| a.checked_add(b));
             let _ = reply.send(response.map(|v| v.content));
         }
     };

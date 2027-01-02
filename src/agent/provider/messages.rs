@@ -34,7 +34,9 @@ struct Decoder {
     finish: Option<String>,
     input: Option<u64>,
     output: Option<u64>,
-    cache: u64,
+    read: u64,
+    write: u64,
+    long_write: u64,
     size: usize,
 }
 
@@ -71,17 +73,14 @@ impl Decoder {
         if let Some(n) = usage["output_tokens"].as_u64() {
             self.output = Some(n);
         }
-        if !usage["cache_read_input_tokens"].is_null()
-            || !usage["cache_creation_input_tokens"].is_null()
-        {
-            self.cache = usage["cache_read_input_tokens"]
-                .as_u64()
-                .unwrap_or_default()
-                .saturating_add(
-                    usage["cache_creation_input_tokens"]
-                        .as_u64()
-                        .unwrap_or_default(),
-                );
+        if let Some(read) = usage["cache_read_input_tokens"].as_u64() {
+            self.read = read;
+        }
+        if let Some(write) = usage["cache_creation_input_tokens"].as_u64() {
+            self.write = write;
+        }
+        if let Some(long) = usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64() {
+            self.long_write = long;
         }
     }
     fn visible(
@@ -269,17 +268,24 @@ impl Decoder {
         // A key prefix can span two adjacent content blocks, not only deltas.
         self.visible("summary", "", target, true)?;
         self.visible("text", "", target, true)?;
-        let tokens = self.input.zip(self.output).map(|(i, o)| {
-            let prompt = i.saturating_add(self.cache);
-            target.emit(json!({"kind":"usage","input":prompt,"output":o,"cached":self.cache}));
-            prompt.saturating_add(o)
+        let usage = self.input.zip(self.output).and_then(|(raw, output)| {
+            let input = raw.checked_add(self.read)?.checked_add(self.write)?;
+            let record = super::Usage {
+                input,
+                output,
+                read: self.read,
+                write: self.write,
+                long_write: self.long_write,
+            };
+            target.emit(record.event());
+            Some(record)
         });
         Ok(Turn {
             truncated,
             at_window,
             content: self.text,
             calls: self.calls,
-            tokens,
+            usage,
         })
     }
 }

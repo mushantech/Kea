@@ -214,7 +214,7 @@ fn browser_available(ws: &Workspace) -> bool {
 }
 
 /// Desktop quality checks share the actual chat provider implementation.
-/// This code path never opens a profile, workspace, conversation or tool.
+/// Discovery may read the public model cache. Probes never open a conversation or run tools.
 pub async fn probe(input: &str) -> Result<Value> {
     use crate::config::{Credential, Provider};
     #[derive(serde::Deserialize)]
@@ -227,6 +227,7 @@ pub async fn probe(input: &str) -> Result<Value> {
         max_output: Option<u32>,
         effort: Option<Effort>,
         prompt: Option<String>,
+        lookup: Option<Vec<String>>,
     }
     let params: Probe = serde_json::from_str(input).map_err(|_| crate::error::INVALID)?;
     let auth = if params.secret.is_empty() {
@@ -236,6 +237,12 @@ pub async fn probe(input: &str) -> Result<Value> {
     };
     let Some(prompt) = params.prompt else {
         let cfg = Config::connection(params.provider, params.base_url, auth)?;
+        if let Some(ids) = params.lookup {
+            for id in &ids {
+                cfg.check_prompt(id)?;
+            }
+            return Ok(json!({"models":cfg.lookup(&ids).await?}));
+        }
         return Ok(json!({"models":cfg.models().await?}));
     };
     let cfg = Config::new(

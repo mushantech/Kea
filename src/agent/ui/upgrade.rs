@@ -1,4 +1,4 @@
-//! Only migrate known, unmodified 0.2, 0.3 and 0.4.x sources. A customized
+//! Only migrate known, unmodified 0.2, 0.3, 0.4.x and 0.5.0 sources. A customized
 //! workspace can use the bridge separately or run with --builtin.
 use super::{FILES, builtin, open_asset};
 use crate::{error::Result, storage};
@@ -9,6 +9,7 @@ use std::{io::Read, path::Path};
 fn previous(name: &str) -> &'static [&'static str] {
     match name {
         "API.md" => &[
+            "8332ad7652027e927c845122a69a235eb07d608eac49d9b74c204b6c6fbd0564",
             "eea004e857a503d1040c93a217df843c06b26f761ef8ae58b937f0ac5f20811e",
             "46bbd90d2d115287e8123edf885bd6a7b62e037bf684fae7102ee3cd6129de10",
             "472965a542f46b4171469e15e72e282385289b3abab026116cb7f4e61cba6bb5",
@@ -20,6 +21,7 @@ fn previous(name: &str) -> &'static [&'static str] {
             "a465bc54c387d916febec7b2fde34ec277c879b575e4e840d2d7d68b76266f7c",
         ],
         "chat.js" => &[
+            "00c157d34e744971544cff5387aca236dd6a0c22c039611ecdc831eaae5cf714",
             "598c2aa3bec0c130dc63165f8a815d150308157eaa082a863bf85519bc481e30",
             "20b22a5e7183798ad58dd23d236342291abe7c1fdf6de9987f9d46234f9a4e5c",
             "be3a9b29460dc67e1a8f100f2731124ed74ca03d4fc6c754bd7fd4ef77a4b1d4",
@@ -29,6 +31,7 @@ fn previous(name: &str) -> &'static [&'static str] {
             "e1499908ff9c5b8927a0c9cb384bb1e6d6eca7ca2bdf44941b00608e6e67a423",
         ],
         "index.html" => &[
+            "ae438295d421f78fb8c0bc76c83c92e5cb13e56ad8c7ac584631ece9410f3eb5",
             "7ecfa8ccbfc26b4cf51140ff0aa2a7ca70d632bcc09d6d4d28e86237ba593b2d",
             "3f53f73e5c02be6b6526830d6a6edcad58e65d33b45c5f80ce25a4a34dca4357",
             "e7797855ab8475d34d72583231da97c2f1cb532beed1e5d8440f8b8938db49b5",
@@ -39,6 +42,7 @@ fn previous(name: &str) -> &'static [&'static str] {
             "d2738243b861de6c7deb2f12cee2ce1d8b03c448bab0c574f79702469923a00f",
         ],
         "metrics.js" => &[
+            "8a13a9d971774b55774da205dce70d18bbc5c16f5ded366a7fa694ed62beafc7",
             "d8d1cf27f677870c6ed12d18d30d20ae392dc95759f9888fc0206855bec528ca",
             "565faae3e53023e864715cd45c1995fb615cf00437582b4684a4a12f68c49f3f",
         ],
@@ -71,7 +75,11 @@ fn previous(name: &str) -> &'static [&'static str] {
             "50efc098b9a3c9eec784f379108182e748dc71b03d32583170291f6b453a0df7",
             "803b16985a05a088ec408f9632d907d53adbe30e78282744bbe796a5284cf9ff",
         ],
-        "workspace.js" => &["86006f64149efe23318d3d17727736f2d32af11a8a23e1cde92cfe3629cca27b"],
+        "workspace.js" => &[
+            "44f60d0c3dcde849966417bafc8b2a2e89dc92211cc1176757c81460a0298c66",
+            "86006f64149efe23318d3d17727736f2d32af11a8a23e1cde92cfe3629cca27b",
+        ],
+        "editors.css" => &["2772cb37b799160708aad9728a85179b81969691a5b45ebaf7438e3eba8371e5"],
         _ => &[],
     }
 }

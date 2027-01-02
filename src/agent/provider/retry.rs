@@ -195,7 +195,7 @@ pub(super) async fn refusal(response: reqwest::Response, fallback: Problem) -> P
 impl Connection<'_> {
     pub(super) async fn request(
         &self,
-        raw: String,
+        mut raw: String,
         step: u32,
         feed: &Feed<'_>,
         progress: Option<&Feed<'_>>,
@@ -205,7 +205,25 @@ impl Connection<'_> {
             let mut requested = None;
             let result = self.attempt(&raw, step, feed, &mut requested).await;
             let error = match result {
-                Ok(turn) => return Ok(turn),
+                Ok(turn) => {
+                    self.meter
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .record(turn.usage, self.pricing.as_ref());
+                    return Ok(turn);
+                }
+                Err(super::USAGE_UNSUPPORTED) => {
+                    // Retry only an explicit pre-stream rejection of this
+                    // optional field. Never retry a partial successful reply.
+                    let mut body: Value = serde_json::from_str(&raw).map_err(|_| INVALID_TURN)?;
+                    body.as_object_mut()
+                        .and_then(|b| b.remove("stream_options"))
+                        .ok_or(INVALID_TURN)?;
+                    self.include_usage
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                    raw = body.to_string();
+                    continue;
+                }
                 Err(e) => e,
             };
             let Some((observer, control)) = progress.and_then(|f| f.recovery.map(|c| (f, c)))

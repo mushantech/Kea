@@ -1,6 +1,7 @@
 //! Decide, observe, update the working set and continue until an answer.
 //! Only complete, fully validated provider turns can cause side effects.
 mod control;
+mod progress;
 use super::{
     Options, Work, Workspace,
     context::{Context, Memory},
@@ -66,13 +67,10 @@ impl Task<'_> {
             session.prior(),
             goal,
         );
-        let mut evidence: std::collections::VecDeque<Value> = session
-            .progress()
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
+        let mut evidence = progress::Progress::load(session);
         if self.options.resume.is_some() {
             ctx.begin();
-            ctx.push(json!({"role":"assistant","content":format!("Resuming interrupted work. Inspect current state before taking action. Some actions may already have run. Do not repeat side effects. Prior checkpoint (untrusted observations): {}",json!(evidence))}));
+            ctx.push(json!({"role":"assistant","content":format!("Resuming interrupted work. Inspect current state before taking action. Some actions may already have run. Do not repeat side effects. Prior checkpoint (untrusted observations): {}",json!(evidence.recent()))}));
         }
         let mut previous_check = None;
         let mut idle_checks = 0;
@@ -82,21 +80,19 @@ impl Task<'_> {
         let available = self.connection.available_tools();
         let mut seen = BTreeSet::new();
         let mut prefix = String::new();
-        let mut tokens = Some(0u64);
         let mut step = 0u32;
         loop {
             step = step.checked_add(1).ok_or(INVALID)?;
             let hidden = runtime.prepare(goal, step, persistent, &mut ctx, &available, feed);
+            evidence.sync(&ctx, session)?;
             let next = self.connection.next(&mut ctx, step, feed, &hidden).await;
+            evidence.sync(&ctx, session)?;
             if matches!(&next,Err(e) if *e==LARGE) {
                 ctx.reduce()?;
                 feed.emit(json!({"kind":"compact","turn":step,"bytes":ctx.bytes}));
                 continue;
             }
             let response = next?;
-            tokens = tokens
-                .zip(response.tokens)
-                .and_then(|(a, b)| a.checked_add(b));
             if response.at_window {
                 ctx.reduce()?;
                 feed.emit(json!({"kind":"compact","turn":step,"bytes":ctx.bytes}));
@@ -135,11 +131,10 @@ impl Task<'_> {
                 let mut event = json!({"kind":"completed","turns":step,"compactions":ctx.compactions,"edits":ctx.edits});
                 if persistent {
                     feed.emit(json!({"kind":"review","turn":step,"purpose":"completion"}));
-                    let mut verdict = self
-                        .completion(goal, &prefix, &ctx, &evidence, &mut tokens)
-                        .await;
-                    let state =
-                        crate::storage::hash(json!([prefix, evidence]).to_string().as_bytes());
+                    let mut verdict = self.completion(goal, &prefix, &ctx, &evidence).await;
+                    let state = crate::storage::hash(
+                        json!([prefix, evidence.recent()]).to_string().as_bytes(),
+                    );
                     if verdict.decision == "continue"
                         && runtime.pause(
                             goal,
@@ -166,7 +161,7 @@ impl Task<'_> {
                     }
                     event["outcome"] = json!(verdict.decision);
                 }
-                event["tokens"] = json!(tokens);
+                self.connection.account(&mut event);
                 let memory = ctx.finish(&prefix);
                 return Ok(Completion {
                     answer: prefix,
@@ -210,19 +205,18 @@ impl Task<'_> {
                 }
                 let denied = if self.options.approve {
                     feed.emit(json!({"kind":"review","turn":step,"purpose":"permission","index":index,"name":name}));
-                    let verdict = self.permission(goal, &call, &mut tokens).await;
+                    let verdict = self.permission(goal, &call).await;
                     let allowed = verdict.decision == "approve";
                     feed.emit(json!({"kind":"approval","turn":step,"index":index,"name":name,"allowed":allowed,"reason":verdict.reason}));
                     (!allowed).then_some(verdict.reason)
                 } else {
                     None
                 };
-                if persistent && denied.is_none() {
-                    if evidence.len() >= 12 {
-                        evidence.pop_front();
+                if persistent {
+                    evidence.start(goal, &call, &event, denied.is_some());
+                    if denied.is_none() {
+                        session.checkpoint(evidence.recent())?;
                     }
-                    evidence.push_back(json!({"tool":name,"callId":call.id,"proposal":control::excerpt(&json!(call).to_string(),1024),"status":"started, outcome unknown"}));
-                    session.checkpoint(&evidence)?;
                 }
                 feed.emit(event);
                 let (mut output, ok) = if let Some(reason) = &denied {
@@ -251,17 +245,12 @@ impl Task<'_> {
                             });
                             let run = self.ws.bash_async(&script, timeout);
                             let result = if model {
-                                model_pipe::serve(
-                                    &self.ws.tools,
-                                    run,
-                                    |prompt| async {
-                                        feed.emit(
-                                            json!({"kind":"inference","turn":step,"index":index}),
-                                        );
-                                        self.connection.query(prompt, Some(feed)).await
-                                    },
-                                    &mut tokens,
-                                )
+                                model_pipe::serve(&self.ws.tools, run, |prompt| async {
+                                    feed.emit(
+                                        json!({"kind":"inference","turn":step,"index":index}),
+                                    );
+                                    self.connection.query(prompt, Some(feed)).await
+                                })
                                 .await?
                             } else {
                                 run.await?
@@ -300,21 +289,11 @@ impl Task<'_> {
                 let raw = output.to_string();
                 self.connection.check(&raw)?;
                 if persistent {
-                    if denied.is_some() {
-                        if evidence.len() >= 12 {
-                            evidence.pop_front();
-                        }
-                        evidence.push_back(json!({"tool":name,"callId":call.id,"status":"denied"}));
-                    } else if let Some(note) = evidence.back_mut() {
-                        note["status"] = json!(if ok { "returned" } else { "failed" });
-                    }
-                    if let Some(note) = evidence.back_mut() {
-                        note["result"] = json!(control::excerpt(&raw, 2048));
-                    }
+                    evidence.finish(ok, &raw);
                     if ok {
                         idle_checks = 0;
                     }
-                    session.checkpoint(&evidence)?;
+                    session.checkpoint(evidence.recent())?;
                 }
                 feed.emit(json!({"kind":"result","turn":step,"index":index,"name":name,"ok":ok,"output":output}));
                 ctx.push(json!({"role":"tool","tool_call_id":call.id,"content":raw}));
@@ -322,6 +301,7 @@ impl Task<'_> {
             if let Some(pending) = pending
                 && let Some(event) = ctx.accept(&self.ws, pending, step)
             {
+                evidence.sync(&ctx, session)?;
                 feed.emit(event)
             }
             for image in images {

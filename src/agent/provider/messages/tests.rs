@@ -65,7 +65,7 @@ fn stream_public_summary_without_redacted_or_signed_data_and_merge_unicode() {
     );
     assert_eq!(history[1], json!({"kind":"text","turn":1,"text":"好"}));
     assert!(!json!(history).to_string().contains("omit-"));
-    assert_eq!(turn.tokens, Some(86));
+    assert_eq!(turn.usage.map(|u| u.input + u.output), Some(86));
     assert_eq!(turn.content, "好");
 }
 fn tool(part: &str) -> Vec<Value> {

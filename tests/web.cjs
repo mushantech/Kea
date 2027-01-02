@@ -33,6 +33,7 @@ function chunk(res, data) {
 }
 function answer(res, text) {
   chunk(res, packet({ content: text }, 'stop'))
+  chunk(res, { choices: [], usage: { prompt_tokens: 1000, completion_tokens: 125 } })
   chunk(res, '[DONE]')
   res.end()
 }
@@ -44,6 +45,7 @@ function tool(res, name, input) {
     function: { name, arguments: JSON.stringify(input) },
   }
   chunk(res, packet({ tool_calls: [call] }, 'tool_calls'))
+  chunk(res, { choices: [], usage: { prompt_tokens: 1000, completion_tokens: 125 } })
   chunk(res, '[DONE]')
   res.end()
 }
@@ -61,7 +63,12 @@ const provider = createServer(async (req, res) => {
         JSON.stringify({
           data: [
             { id: 'qwen3-4b' },
-            { id: 'fixture-reasoner', context_length: 128000, max_output_tokens: 8192 },
+            {
+              id: 'fixture-reasoner',
+              context_length: 128000,
+              max_output_tokens: 8192,
+              cost: { input: 2, output: 8, cache_read: 0.5 },
+            },
             { id: key },
           ],
         }),
@@ -199,6 +206,7 @@ async function test() {
   assert.equal(new Uint8Array(bytes)[0], 87)
   await fs.unlink(big)
   browser = await chromium.launch({ executablePath: process.env.KEA_CHROMIUM, headless: true })
+  await require('./settings.cjs')(browser)
   const page = await browser.newPage({
     viewport: { width: 1280, height: 810 },
     colorScheme: 'light',
@@ -410,6 +418,11 @@ async function test() {
   await frame.locator('#access[data-mode=full]').waitFor()
   await send('Read our temporary fixture and check the local test endpoint.')
   await frame.getByText('Verified', { exact: true }).waitFor({ timeout: 52000 })
+  await frame.locator('.byline').getByText('≈$0.009', { exact: true }).waitFor()
+  await frame.locator('#meter').click()
+  assert.equal(await frame.locator('#estimatedTotal').textContent(), '≈$0.009')
+  assert.match(await frame.locator('#activeRates').textContent(), /8,192 max output/)
+  await frame.locator('#meterClose').click()
   await frame.locator('.bash-group > summary').first().click()
   await frame.locator('.bash-group > details > summary').first().click()
   await frame

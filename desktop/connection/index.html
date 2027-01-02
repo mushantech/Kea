@@ -301,7 +301,8 @@
             <svg><use href="#reload" /></svg>Refresh models</button
           ><button type="button" id="update-auth" class="quiet">Edit API</button>
         </div>
-        <div class="split equal">
+        <section id="model-facts" aria-label="Model details" aria-live="polite" hidden></section>
+        <div id="manual-limits" class="split equal" hidden>
           <label
             >Max output tokens<input
               type="number"

@@ -187,6 +187,24 @@ cat result.txt"""
         self.assertEqual(saved["history"][1]["answer"], "完成")
         self.assertEqual(len(self.cli("sessions")[0]["sessions"]), 1)
 
+    def test_usage_extension_fallback_requires_an_explicit_rejection(self):
+        replies = [(400, {"error": {"message": "Unsupported parameter stream_options"}}),
+                   tool(call("bash", {"script":"printf once > file"})), text("done")]
+        with gateway(self.key, replies) as (url, seen):
+            self.configure(url)
+            events = self.run_task("Create file")
+            self.assertEqual(len(seen),3)
+            self.assertEqual(seen[0].pop("stream_options"),{"include_usage":True})
+            self.assertEqual(seen[0],seen[1])
+            self.assertNotIn("stream_options",seen[2])
+            self.assertEqual(events[-1]["cost"]["requests"],2)
+            self.assertIsNone(events[-1]["cost"]["usd"])
+            self.assertEqual((self.work / "file").read_text(),"once")
+        with gateway(self.key, [(400,{"error":"invalid model"})]) as (url, seen):
+            self.configure(url)
+            self.run_task("No retry",ok=False)
+            self.assertEqual(len(seen),1)
+
     def test_native_messages_with_both_auth_forms(self):
         for protocol in ("messages", "messages-bearer"):
             responses = [
@@ -249,6 +267,8 @@ cat result.txt"""
         history = self.cli("-w", self.work, "history")[0]["history"]
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["answer"], "recovered")
+        self.assertEqual(history[0]["stats"]["cost"]["interrupted"], 2)
+        self.assertEqual(history[0]["stats"]["cost"]["requests"], 2)
 
     def test_agent_changes_the_running_rust_loop_and_rolls_back(self):
         # Modify the very source that Kea exported, using only the agent's tools.
@@ -256,11 +276,12 @@ cat result.txt"""
         if frame.review {
             plan.pause = true;
         } else if frame.step == 1 {
+            plan.cue = "Next step 2".into();
             plan.keep = Some(Vec::new());
             if frame.tools.iter().any(|s| s == "install_tool") {
                 plan.hide.push("install_tool".into());
             }
-        } else if frame.items.iter().any(|s| s.contains("observation-marker")) {
+        } else if frame.previous == "Next step 2" && frame.items.iter().any(|s| s.contains("observation-marker")) {
             plan.keep = Some(Vec::new());
             plan.note = "Observed once".into();
             plan.hide.push("bash".into());
@@ -270,10 +291,10 @@ cat result.txt"""
     if _goal == "Unexpected" { plan.hide.push("missing".into()); }"""
         cases = [
             {"input": "Focus one", "state": {"items": ["h0 old"], "tools": ["install_tool"]},
-             "expected": "keep= hide=install_tool"},
-            {"input": "Focus one", "state": {"step": 2, "items": ["r0 observation-marker"],
+             "expected": "keep= hide=install_tool cue=Next step 2"},
+            {"input": "Focus one", "state": {"step": 2, "previous": "Next step 2", "items": ["r0 observation-marker"],
              "tools": ["bash"]}, "expected": "keep= hide=bash note=Observed once"},
-            {"input": "Focus transfer", "state": {"step": 3, "items": ["r1 new observation-marker"],
+            {"input": "Focus transfer", "state": {"step": 3, "previous": "Next step 2", "items": ["r1 new observation-marker"],
              "tools": ["bash", "sessions"]}, "expected": "keep= hide=bash note=Observed once", "holdout": True},
             {"input": "Focus transfer", "state": {"review": True, "persistent": True},
              "expected": "pause", "holdout": True},
@@ -315,6 +336,8 @@ cat >cases.json <<'JSON'
             self.assertIn("install_tool", tools(seen[3]))
             events = self.run_task("Focus on the real request")
             self.assertNotIn("old-history-marker", json.dumps(seen[4]))
+            self.assertIn("Next step 2", json.dumps(seen[4]))
+            self.assertNotIn("Next step 2", json.dumps(seen[5]))
             self.assertNotIn("install_tool", tools(seen[4]))
             self.assertIn("bash", tools(seen[4]))
             self.assertIn("install_tool", tools(seen[5]))
@@ -330,6 +353,7 @@ cat >cases.json <<'JSON'
             current = json.dumps(self.cli("-w", self.work, "context"))
             self.assertNotIn("old-history-marker", current)
             self.assertIn("Observed once", current)
+            self.assertNotIn("Next step 2", current)
             events = self.run_task("Unexpected")
             self.assertTrue(any(e.get("status") == "fallback" for e in events))
             self.assertIn("install_tool", tools(seen[6]))

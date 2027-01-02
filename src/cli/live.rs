@@ -69,6 +69,7 @@ struct State {
     access: Access,
     work: Work,
     model: String,
+    details: Model,
     effort: Effort,
     active: Option<Active>,
     closed: bool,
@@ -107,6 +108,7 @@ impl Live {
                 Access::Sandbox
             },
             effort: kea::config::desktop::effective_effort(&cfg.model, options.effort),
+            details: cfg.details(),
             model: cfg.model,
             work: options.work,
             active: None,
@@ -143,8 +145,14 @@ impl Live {
         s.active.is_some()
     }
     pub fn refresh_model(&self, model: &str) {
+        let config = Config::load(self.profile())
+            .ok()
+            .filter(|cfg| cfg.model == model);
         let mut s = self.state();
         if s.active.is_none() {
+            if let Some(config) = config {
+                s.details = config.details();
+            }
             s.model = model.to_owned();
             s.effort = kea::config::desktop::effective_effort(model, s.effort);
             self.emit(self.settings(&s));
@@ -154,6 +162,9 @@ impl Live {
         let mut event = json!({"kind":"settings","session":self.0.session,"workspace":self.0.options.workspace,
             "access":s.access,"isolatedShell":agent::isolated_shell(),"work":s.work,"effort":s.effort,"model":s.model});
         kea::config::desktop::describe(&mut event);
+        if event.get("channelId").is_none() && s.details.id == s.model {
+            s.details.describe(&mut event);
+        }
         event
     }
     fn snapshot(&self, s: &State) -> Value {
@@ -250,11 +261,9 @@ impl Live {
             return Err(BUSY);
         }
         cfg.check_prompt(&model.id)?;
-        cfg.model = model.id.clone();
-        if cfg.provider.messages() && model.max_output.is_some() {
-            cfg.max_output = model.max_output;
-        }
+        cfg.choose(model.clone(), None)?;
         cfg.save(self.profile())?;
+        s.details = cfg.details();
         s.model = cfg.model;
         s.effort = kea::config::desktop::effective_effort(&s.model, s.effort);
         self.emit(self.settings(&s));
@@ -493,6 +502,7 @@ impl Live {
         if s.active.is_none()
             && let Ok(config) = Config::load(self.profile())
         {
+            s.details = config.details();
             s.model = config.model;
             s.effort = kea::config::desktop::effective_effort(&s.model, s.effort);
             self.emit(self.settings(&s));

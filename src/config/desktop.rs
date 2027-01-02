@@ -1,6 +1,6 @@
 //! Private desktop control pipe. Only the trusted parent can replace a
 //! channel. Personal UI code can select an advertised model, never a URL.
-use super::{Config, Credential, Model, Provider, models};
+use super::{Config, Credential, Model, Provider};
 use crate::error::{CONFIG, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,6 +21,8 @@ enum Protection {
 pub(super) struct Metadata {
     channel: String,
     label: String,
+    #[serde(default)]
+    subscription: bool,
     pub(super) models: Vec<Model>,
     #[serde(default)]
     reports: Vec<Report>,
@@ -64,7 +66,7 @@ impl Metadata {
 fn parse(line: &str) -> Result<Config> {
     let update: Update = serde_json::from_str(line).map_err(|_| CONFIG)?;
     let key = Zeroizing::new(update.secret);
-    let meta = update.metadata;
+    let mut meta = update.metadata;
     if meta.channel.is_empty()
         || meta.channel.len() > 128
         || !meta
@@ -76,9 +78,7 @@ fn parse(line: &str) -> Result<Config> {
         || meta.label.chars().any(char::is_control)
         || meta.models.is_empty()
         || meta.models.len() > 16384
-        || meta.models.iter().any(|m| {
-            !models::valid_id(&m.id) || m.max_output == Some(0) || m.context_window == Some(0)
-        })
+        || meta.models.iter().any(|m| !m.valid())
         || (!key.is_empty()
             && (meta.models.iter().any(|m| {
                 m.id.contains(key.as_str())
@@ -91,14 +91,24 @@ fn parse(line: &str) -> Result<Config> {
     {
         return Err(CONFIG);
     }
-    meta.model(&update.model)?;
+    let active = meta.model(&update.model)?;
+    let max_output = if update.provider.messages() {
+        active.max_output.or(update.max_output)
+    } else {
+        update.max_output
+    };
     let mut cfg = Config::new(
         update.provider,
         update.base_url,
         update.model,
-        update.max_output,
+        max_output,
         Credential::Desktop(key),
     )?;
+    let endpoint = cfg.endpoint()?;
+    for model in &mut meta.models {
+        super::catalog::Directory::default().fill(&endpoint, model);
+    }
+    cfg.details = Some(meta.model(&cfg.model)?.clone());
     cfg.desktop = Some(Arc::new(meta));
     Ok(cfg)
 }
@@ -119,14 +129,12 @@ pub(super) fn select(config: &Config) -> Result<()> {
     if !Arc::ptr_eq(meta, config.desktop.as_ref().ok_or(CONFIG)?) {
         return Err(CONFIG);
     }
-    let model = meta.model(&config.model)?;
-    if active.provider.messages() {
-        active.max_output = model.max_output.or(config.max_output);
-    }
-    active.model.clone_from(&model.id);
+    let model = meta.model(&config.model)?.clone();
+    let channel = meta.channel.clone();
+    active.choose(model.clone(), config.max_output)?;
     println!(
         "{}",
-        json!({"kind":"selected","channel":meta.channel,"model":model.id})
+        json!({"kind":"selected","channel":channel,"model":model.id})
     );
     Ok(())
 }
@@ -149,6 +157,9 @@ pub(super) fn secret(config: &Config, original: &Zeroizing<String>) -> Result<Ze
     }
 }
 impl Config {
+    pub(crate) fn is_subscription(&self) -> bool {
+        self.desktop.as_ref().is_some_and(|m| m.subscription)
+    }
     pub(crate) fn matches_rotated_secret(&self, value: &str) -> Result<bool> {
         if self.desktop.is_none() {
             return Ok(false);
@@ -198,12 +209,12 @@ pub fn describe(event: &mut Value) {
     {
         event["channel"] = json!(meta.label);
         event["channelId"] = json!(meta.channel);
+        event["subscription"] = json!(meta.subscription);
+        event["requiresOutput"] = json!(cfg.provider.messages());
         if let Some(model) = event["model"].as_str() {
             let guarded = meta.guarded(model, event["effort"].as_str().unwrap_or("auto"));
             if let Ok(item) = meta.model(model) {
-                if let Some(window) = item.context_window {
-                    event["contextWindow"] = json!(window);
-                }
+                item.describe(event);
                 event["supportedEfforts"] = json!(item.efforts);
             }
             event["harnessGuarded"] = json!(guarded);

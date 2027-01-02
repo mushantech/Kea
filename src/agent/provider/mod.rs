@@ -5,6 +5,7 @@ mod messages;
 mod responses;
 mod retry;
 pub use retry::Recovery;
+mod usage;
 mod wire;
 use super::{
     context::Context,
@@ -20,9 +21,18 @@ use crate::{
 use reqwest::{Client, StatusCode, header::CONTENT_TYPE, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{collections::BTreeSet, time::Duration};
+use usage::{Meter, Usage};
 use zeroize::Zeroizing;
 
+const USAGE_UNSUPPORTED: Problem = Problem(
+    StatusCode::BAD_REQUEST,
+    "Provider does not support streamed usage.",
+);
 const INVALID_TURN: Problem = Problem(
     StatusCode::BAD_GATEWAY,
     "Provider returned an incomplete or invalid response. Inspect history, then retry with a tool-capable model.",
@@ -153,7 +163,7 @@ pub(super) struct Turn {
     pub at_window: bool,
     pub content: String,
     pub calls: Vec<Call>,
-    pub tokens: Option<u64>,
+    usage: Option<Usage>,
 }
 impl Turn {
     pub fn validate(&self, seen: &mut BTreeSet<String>, caps: Capabilities) -> Result<Vec<Action>> {
@@ -222,6 +232,9 @@ pub(super) struct Connection<'a> {
     key: Zeroizing<String>,
     effort: Effort,
     pub caps: Capabilities,
+    pricing: Option<crate::config::Pricing>,
+    meter: Mutex<Meter>,
+    include_usage: AtomicBool,
 }
 impl<'a> Connection<'a> {
     pub fn open(config: &'a Config, effort: Effort, caps: Capabilities) -> Result<Self> {
@@ -240,6 +253,9 @@ impl<'a> Connection<'a> {
             key,
             effort,
             caps,
+            pricing: config.details().pricing,
+            meter: Mutex::default(),
+            include_usage: AtomicBool::new(true),
         };
         c.check(&config.model)?;
         Ok(c)
@@ -270,6 +286,9 @@ impl<'a> Connection<'a> {
     fn options(&self) -> Value {
         let config = self.config;
         let mut body = json!({"model":config.model,"stream":true});
+        if config.provider == Provider::Chat && self.include_usage.load(Ordering::Relaxed) {
+            body["stream_options"] = json!({"include_usage":true});
+        }
         if let Some(max) = config.max_output {
             if config.provider == Provider::Responses {
                 body["max_output_tokens"] = json!(max)
@@ -424,6 +443,12 @@ impl<'a> Connection<'a> {
             StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
                 let message = String::from_utf8_lossy(&limited(response, 64 * 1024).await?)
                     .to_ascii_lowercase();
+                if config.provider == Provider::Chat
+                    && self.include_usage.load(Ordering::Relaxed)
+                    && (message.contains("include_usage") || message.contains("stream_options"))
+                {
+                    return Err(USAGE_UNSUPPORTED);
+                }
                 return Err(
                     if [
                         "context_length_exceeded",
@@ -445,10 +470,18 @@ impl<'a> Connection<'a> {
             code => return Err(retry::status(code)),
         }
         let result = match config.provider {
-            Provider::Chat => chat::decode(response, &key, step, feed).await?,
-            Provider::Responses => responses::decode(response, &key, step, feed).await?,
-            _ => messages::decode(response, &config.model, &key, step, feed).await?,
-        };
+            Provider::Chat => chat::decode(response, &key, step, feed).await,
+            Provider::Responses => responses::decode(response, &key, step, feed).await,
+            _ => messages::decode(response, &config.model, &key, step, feed).await,
+        }
+        .inspect_err(|_| {
+            // A provider may bill a stream it accepted but never finished.
+            // Track it separately from completed calls and HTTP rejections.
+            self.meter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .interrupted();
+        })?;
         self.check(&result.content)?;
         for c in &result.calls {
             self.check(&c.id)?;

@@ -1,13 +1,22 @@
-//! Discover models only at the configured provider. Do not render provider
-//! errors, descriptions or echoed secrets as terminal UI.
-use super::{Config, Provider};
+//! The configured provider alone determines which models can be selected.
+//! Sanitize identifiers before resolving public numeric metadata locally.
+use super::{Config, Pricing, Provider, catalog::Directory};
 use crate::error::{CONFIG, NETWORK, Result};
 use reqwest::{Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Provider,
+    Catalog,
+    Bundled,
+    Manual,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub id: String,
     pub max_output: Option<u32>,
@@ -17,6 +26,44 @@ pub struct Model {
     pub efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_source: Option<Source>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window_source: Option<Source>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<Pricing>,
+}
+
+impl Model {
+    pub fn named(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            ..Default::default()
+        }
+    }
+    pub(super) fn valid(&self) -> bool {
+        valid_id(&self.id)
+            && self.max_output != Some(0)
+            && self.context_window != Some(0)
+            && self.pricing.as_ref().is_none_or(Pricing::valid)
+    }
+    pub fn describe(&self, event: &mut Value) {
+        if let Some(window) = self.context_window {
+            event["contextWindow"] = window.into();
+        }
+        if let Some(limit) = self.max_output {
+            event["maxOutput"] = limit.into();
+        }
+        if let Some(rate) = &self.pricing {
+            event["pricing"] = serde_json::json!(rate);
+        }
+        if let Some(source) = self.max_output_source {
+            event["maxOutputSource"] = serde_json::json!(source);
+        }
+        if let Some(source) = self.context_window_source {
+            event["contextWindowSource"] = serde_json::json!(source);
+        }
+    }
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -26,7 +73,7 @@ pub(super) fn valid_id(id: &str) -> bool {
 fn first_limit(fields: &[&Value]) -> Option<u32> {
     fields
         .iter()
-        .filter_map(|v| v.as_u64())
+        .filter_map(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
         .find_map(|n| u32::try_from(n).ok().filter(|&n| n > 0))
 }
 
@@ -64,12 +111,15 @@ fn parse(page: &Value, key: &str, seen: &mut HashSet<String>, out: &mut Vec<Mode
         }
         let max_output = first_limit(&[
             &row["max_output_tokens"],
+            &row["max_output"],
+            &row["limit"]["output"],
             &row["max_completion_tokens"],
             &row["top_provider"]["max_completion_tokens"],
             &row["max_tokens"],
         ]);
         let context_window = first_limit(&[
             &row["context_window"],
+            &row["limit"]["context"],
             &row["max_input_tokens"],
             &row["context_length"],
             &row["context_window_tokens"],
@@ -110,6 +160,9 @@ fn parse(page: &Value, key: &str, seen: &mut HashSet<String>, out: &mut Vec<Mode
             id: id.into(),
             max_output,
             context_window,
+            context_window_source: context_window.map(|_| Source::Provider),
+            max_output_source: max_output.map(|_| Source::Provider),
+            pricing: Pricing::provider(row),
         });
     }
     Ok(())
@@ -179,8 +232,63 @@ impl Config {
         if out.is_empty() {
             Err(NETWORK)
         } else {
+            Directory::discover(&self.endpoint()?, &mut out).await;
             Ok(out)
         }
+    }
+    /// Resolve an exact fallback ID when the endpoint has no model list.
+    /// This never makes a network request.
+    pub async fn lookup(&self, ids: &[String]) -> Result<Vec<Model>> {
+        if ids.len() > 16384 || ids.iter().any(|id| !valid_id(id)) {
+            return Err(CONFIG);
+        }
+        let endpoint = self.endpoint()?;
+        let directory = Directory::load(false).await;
+        Ok(ids
+            .iter()
+            .map(|id| {
+                let mut m = Model::named(id);
+                directory.fill(&endpoint, &mut m);
+                m
+            })
+            .collect())
+    }
+    pub fn choose(&mut self, details: Model, max_output: Option<u32>) -> Result<()> {
+        if !details.valid() {
+            return Err(CONFIG);
+        }
+        if self.provider.messages() && max_output.or(details.max_output).is_none() {
+            return Err(crate::error::Problem(
+                CONFIG.0,
+                "This model needs a maximum output token count. Set it in channel settings or run kea init --max-output with the provider's limit.",
+            ));
+        }
+        self.max_output = max_output.or_else(|| {
+            (self.provider.messages() || details.max_output_source == Some(Source::Manual))
+                .then_some(details.max_output)
+                .flatten()
+        });
+        self.model.clone_from(&details.id);
+        self.details = Some(details);
+        Ok(())
+    }
+    pub fn details(&self) -> Model {
+        let mut m = self
+            .details
+            .as_ref()
+            .filter(|m| m.id == self.model)
+            .cloned()
+            .unwrap_or_else(|| Model::named(&self.model));
+        if let Ok(endpoint) = self.endpoint() {
+            Directory::default().fill(&endpoint, &mut m);
+        }
+        if let Some(max) = self.max_output
+            && m.max_output.is_none()
+        {
+            m.max_output = Some(max);
+            m.max_output_source = Some(Source::Manual);
+        }
+        m
     }
 }
 
@@ -253,6 +361,8 @@ mod tests {
                     efforts: vec![],
                     max_output: Some(123),
                     context_window: None,
+                    max_output_source: Some(Source::Provider),
+                    ..Default::default()
                 },
                 Model {
                     id: "b".into(),
@@ -260,6 +370,8 @@ mod tests {
                     efforts: vec![],
                     max_output: None,
                     context_window: Some(30000),
+                    context_window_source: Some(Source::Provider),
+                    ..Default::default()
                 },
                 Model {
                     id: "c".into(),
@@ -267,6 +379,9 @@ mod tests {
                     efforts: vec![],
                     max_output: Some(8000),
                     context_window: Some(64000),
+                    max_output_source: Some(Source::Provider),
+                    context_window_source: Some(Source::Provider),
+                    ..Default::default()
                 }
             ]
         );

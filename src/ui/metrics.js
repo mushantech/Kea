@@ -12,13 +12,100 @@ const shortCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximum
 const compactCount = (n) => shortCount.format(n).replace('K', 'k')
 const estimate = (text) => new TextEncoder().encode(text || '').length / 4
 
+// Use the server's estimate attached to each reply. Never multiply all
+// historical tokens by the currently selected model's rate.
+const priceFormat = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 6,
+})
+const priceText = (usd) => (usd > 0 && usd < 0.000001 ? '<$0.000001' : priceFormat.format(usd))
+const priceOrigin = {
+  provider: 'Channel',
+  catalog: 'models.dev',
+  bundled: 'Built-in reference',
+  manual: 'Custom',
+}
+const estimates = new Map()
+const estimatedTotal = document.getElementById('estimatedTotal')
+let currentRates, windowSource, maxOutput, planRates
+function receipt(node, id, data) {
+  if (!id) return
+  estimates.set(id, data)
+  if (Number.isFinite(data?.usd)) {
+    const tag = document.createElement('small')
+    tag.className = 'reply-cost'
+    tag.textContent = '≈' + priceText(data.usd) + (data.equivalent ? ' API equivalent' : '')
+    tag.title = [
+      (priceOrigin[data.source] || 'Reference') + ' estimate',
+      data.requests + ' completed calls',
+      ...(data.interrupted ? [data.interrupted + ' interrupted calls excluded'] : []),
+      data.inputTokens.toLocaleString() + ' input',
+      data.outputTokens.toLocaleString() + ' output',
+      data.cacheReadTokens.toLocaleString() + ' cache reads',
+      data.cacheWriteTokens.toLocaleString() + ' cache writes',
+    ].join(' · ')
+    node.append(tag)
+  }
+}
+function showCosts() {
+  const all = [...estimates.values()]
+  const priced = all.filter((x) => Number.isFinite(x?.usd))
+  const total = priced.reduce((value, x) => value + x.usd, 0)
+  estimatedTotal.textContent = priced.length ? '≈' + priceText(total) : '—'
+  const info = []
+  if (priced.length)
+    info.push(
+      priced.length === all.length
+        ? 'All completed replies in this view.'
+        : priced.length + ' of ' + all.length + ' completed replies have estimates.',
+    )
+  else if (all.length) info.push('No complete estimate for these replies.')
+  else info.push('An estimate appears after a reply with reported usage.')
+  if (priced.some((x) => x.equivalent) || planRates)
+    info.push('Plan usage is shown at equivalent API rates.')
+  if (all.some((x) => x?.interrupted))
+    info.push('Interrupted streams are excluded. Your provider may still bill them.')
+  if (all.some((x) => x?.reported < x?.requests)) info.push('Some calls did not report usage.')
+  if (all.some((x) => x?.usd == null && x?.source && x.reported === x.requests))
+    info.push('Some cache rates or usage details are missing.')
+  document.getElementById('estimateNote').textContent = info.join(' ')
+  const rates = document.getElementById('activeRates')
+  const facts = []
+  if (maxOutput) facts.push(maxOutput.toLocaleString() + ' max output tokens')
+  if (currentRates) {
+    facts.push((priceOrigin[currentRates.source] || 'Reference') + ' per 1M tokens')
+    facts.push(
+      priceText(currentRates.input) + ' input · ' + priceText(currentRates.output) + ' output',
+    )
+    if (currentRates.cache_read != null)
+      facts.push(priceText(currentRates.cache_read) + ' cache read')
+    if (currentRates.cache_write != null)
+      facts.push(priceText(currentRates.cache_write) + ' cache write')
+    for (const tier of currentRates.tiers ?? [])
+      facts.push(
+        'Above ' +
+          tier.above.toLocaleString() +
+          ' input tokens · ' +
+          priceText(tier.input) +
+          ' in · ' +
+          priceText(tier.output) +
+          ' out',
+      )
+  } else facts.push('Price unknown for the selected model')
+  rates.textContent = facts.join('  ·  ')
+}
+
 function showContext() {
-  const limit = reportedLimit || Number(limitInput.value) || 1000000
+  const limit = reportedLimit || (limitInput.checkValidity() && Number(limitInput.value)) || 0
   const count = Math.ceil(used ?? 0)
-  const percent = (count / limit) * 100
+  const percent = limit ? (count / limit) * 100 : 0
   const label =
-    (approximate || !reportedLimit ? '≈' : '') + compactCount(count) + '/' + compactCount(limit)
-  const ratio = percent > 0 && percent < 1 ? '<1%' : Math.round(percent) + '%'
+    (approximate || !reportedLimit ? '≈' : '') +
+    compactCount(count) +
+    (limit ? '/' + compactCount(limit) : ' tokens')
+  const ratio = !limit ? '—' : percent > 0 && percent < 1 ? '<1%' : Math.round(percent) + '%'
   document.getElementById('meter-count').textContent = label
   document.getElementById('meter-percent').textContent = ratio
   document
@@ -37,35 +124,46 @@ function showContext() {
     ': ' +
     count.toLocaleString() +
     ' tokens. ' +
-    (reportedLimit ? 'Reported' : 'Assumed') +
-    ' window: ' +
-    limit.toLocaleString() +
+    (limit
+      ? (reportedLimit ? priceOrigin[windowSource] || 'Channel' : 'Custom') +
+        ' window ' +
+        limit.toLocaleString()
+      : 'Window unknown') +
     '. Click for details.'
-  meter.classList.toggle('high', count >= limit * 0.9)
+  meter.classList.toggle('high', Boolean(limit) && count >= limit * 0.9)
   limitInput.disabled = !!reportedLimit
   if (reportedLimit) limitInput.value = reportedLimit
   document.getElementById('usageCount').textContent =
     (approximate ? '≈' : '') + count.toLocaleString()
-  document.getElementById('usageTotal').textContent = 'of ' + limit.toLocaleString() + ' tokens'
+  document.getElementById('usageTotal').textContent = limit
+    ? 'of ' + limit.toLocaleString() + ' tokens'
+    : 'tokens · window unknown'
+  document.getElementById('usageBar').hidden = !limit
   document.getElementById('usageRatio').textContent = ratio
   document.getElementById('usageBar').value = Math.min(100, Math.max(0, percent))
   document.getElementById('windowOverride').hidden = !!reportedLimit
   document.getElementById('meter-info').textContent =
     (approximate ? 'Estimated at four bytes per token. ' : 'Based on the last reported usage. ') +
     (reportedLimit
-      ? 'The model provider supplied the window size.'
-      : 'The provider did not report a window size. Adjust the estimate below.')
+      ? 'Window from ' + (priceOrigin[windowSource] || 'your channel') + '.'
+      : 'Enter a window below if you know it.')
+  if (document.getElementById('meter-dialog').open) showCosts()
 }
 let metricModel
+const localWindows = new Map()
 function readLimit(e) {
-  const id = (e.channelId || '') + '|' + e.model
-  if (e.model && metricModel !== id) {
-    metricModel = id
-    if (reportedLimit) limitInput.value = limitInput.defaultValue
-    reportedLimit = null
-  }
+  if (!['settings', 'snapshot'].includes(e.kind)) return
+  const id = JSON.stringify([e.channelId || '', e.model])
+  if (metricModel && !reportedLimit && limitInput.checkValidity())
+    localWindows.set(metricModel, limitInput.value)
+  metricModel = id
   const n = e.contextWindow ?? e.context_window ?? e.contextWindowTokens
-  if (Number.isSafeInteger(n) && n > 0) reportedLimit = n
+  reportedLimit = Number.isSafeInteger(n) && n > 0 ? n : null
+  limitInput.value = reportedLimit ?? localWindows.get(id) ?? ''
+  windowSource = e.contextWindowSource
+  maxOutput = e.maxOutput
+  currentRates = e.pricing
+  planRates = e.subscription
 }
 // Keep measured speeds across reconnects within this tab.
 const measuredRates = new Map()
@@ -73,6 +171,7 @@ let metricSession
 function resetMetrics(e) {
   if (metricSession !== e.session) measuredRates.clear()
   metricSession = e.session
+  estimates.clear()
   used = 0
   approximate = true
   retainedUsage = false
@@ -145,10 +244,13 @@ function measure(e, replay) {
     if (speed.id != null)
       measuredRates.set(speed.id, { text: speed.node.textContent, title: speed.node.title })
   }
-  if (!replay) showContext()
+  if (!replay && !done) showContext()
 }
 const usageDialog = document.getElementById('meter-dialog')
-meter.onclick = () => usageDialog.showModal()
+meter.onclick = () => {
+  showCosts()
+  usageDialog.showModal()
+}
 document.getElementById('meterClose').onclick = () => usageDialog.close()
 usageDialog.onclose = () => {
   if (!limitInput.checkValidity()) limitInput.value = limitInput.defaultValue

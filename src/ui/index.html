@@ -512,7 +512,12 @@
         <p class="sheet-intro" id="meter-info"></p>
         <div id="windowOverride">
           <label for="limit" class="field-label">Window for this display only</label>
-          <input type="number" min="1" required id="limit" value="1000000" />
+          <input type="number" min="1" max="4294967295" id="limit" placeholder="Optional" />
+        </div>
+        <div class="usage-cost">
+          <div><span>Estimated cost</span><strong id="estimatedTotal">—</strong></div>
+          <p id="estimateNote"></p>
+          <p id="activeRates"></p>
         </div>
       </div>
       <footer class="sheet-footer">

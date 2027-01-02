@@ -201,10 +201,12 @@ impl Transcript {
         }
     }
     fn complete(&mut self, e: &Value) {
-        self.stats = e["tokens"]
-            .as_u64()
-            .map(|n| format!("{n} tokens"))
-            .unwrap_or_default();
+        let tokens = e["tokens"].as_u64().map(|n| format!("{n} tokens"));
+        self.stats = tokens
+            .into_iter()
+            .chain(super::super::terminal::cost_label(e))
+            .collect::<Vec<_>>()
+            .join(" · ");
     }
     pub fn lines(
         &mut self,

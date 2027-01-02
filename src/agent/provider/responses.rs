@@ -235,20 +235,18 @@ impl Decoder {
         self.emit_summary(key, step, feed, true)?;
         self.text = text;
         self.emit(key, step, feed, true)?;
-        let usage = &response["usage"];
-        let tokens = usage["input_tokens"]
-            .as_u64()
-            .zip(usage["output_tokens"].as_u64())
-            .map(|(input, output)| {
-                feed.emit(json!({"kind":"usage","turn":step,"input":input,"output":output}));
-                input.saturating_add(output)
-            });
+        let usage = super::Usage::responses(&response["usage"]);
+        if let Some(record) = usage {
+            let mut event = record.event();
+            event["turn"] = json!(step);
+            feed.emit(event);
+        }
         Ok(Turn {
             truncated,
             at_window: false,
             content: self.text,
             calls,
-            tokens,
+            usage,
         })
     }
 }
@@ -327,7 +325,7 @@ mod tests {
         }
         let turn = complete.finish("", 1, &feed)?;
         assert_eq!(turn.calls[0].id, "invoke1");
-        assert_eq!(turn.tokens, Some(9));
+        assert_eq!(turn.usage.map(|u| u.input + u.output), Some(9));
         Ok(())
     }
     #[test]

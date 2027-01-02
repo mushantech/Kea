@@ -122,7 +122,7 @@
     const items = $('items')
     const term = $('filter').value.trim().toLowerCase()
     items.replaceChildren()
-    for (const [id, title, detail] of choices[name] || []) {
+    for (const [id, title, detail, needsSettings] of choices[name] || []) {
       if (term && !(title + ' ' + (detail || '')).toLowerCase().includes(term)) continue
       const button = document.createElement('button')
       const label = document.createElement('span')
@@ -138,6 +138,10 @@
       button.onclick = async () => {
         menu.close()
         try {
+          if (needsSettings) {
+            await kea.settings.open()
+            return
+          }
           if (current[name] !== id)
             await {
               model: kea.settings.selectModel,
@@ -179,11 +183,16 @@
       try {
         const models = await kea.settings.models()
         if (generation !== n) return
-        choices.model = models.map((m) => [
-          m.id,
-          m.id,
-          m.display_name !== m.id ? m.display_name : '',
-        ])
+        choices.model = models.map((m) => {
+          const needsSettings = current.requiresOutput && !m.max_output
+          const facts = [
+            m.display_name !== m.id && m.display_name,
+            m.context_window && compactCount(m.context_window) + ' context',
+            m.max_output && compactCount(m.max_output) + ' output',
+            needsSettings && 'Set output limit in Settings ↗',
+          ]
+          return [m.id, m.id, facts.filter(Boolean).join(' · '), needsSettings]
+        })
         const selected = models.find((m) => m.id === current.model)
         if (selected?.context_window && typeof readLimit === 'function') {
           readLimit(selected)
@@ -295,6 +304,7 @@
           effort: e.effort,
           work: e.work || 'standard',
           channel: e.channel,
+          requiresOutput: e.requiresOutput,
           harnessGuarded: e.harnessGuarded,
         }
         setIsolation(e.isolatedShell)
@@ -306,6 +316,7 @@
           effort: e.effort,
           work: e.work || 'standard',
           channel: e.channel,
+          requiresOutput: e.requiresOutput,
           harnessGuarded: e.harnessGuarded,
         }
         setIsolation(e.isolatedShell)

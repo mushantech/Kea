@@ -512,12 +512,11 @@ async fn action(
 /// browser must not trigger provider requests or change generation limits.
 fn with_window(app: &App, mut event: Value) -> Value {
     let catalog = app.catalog.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(window) = catalog
-        .iter()
-        .find(|m| event["model"] == m.id)
-        .and_then(|m| m.context_window)
+    if event.get("channelId").is_none()
+        && matches!(event["kind"].as_str(), Some("snapshot" | "settings"))
+        && let Some(model) = catalog.iter().find(|m| event["model"] == m.id)
     {
-        event["contextWindow"] = json!(window);
+        model.describe(&mut event);
     }
     event
 }

@@ -2,7 +2,7 @@
 use clap::{Args, ValueEnum};
 use kea::{
     Profile,
-    config::{Config, Credential, Provider},
+    config::{Config, Credential, Provider, Source},
     error::{CONFIG, Result},
 };
 use serde_json::{Value, json};
@@ -19,9 +19,12 @@ pub(super) struct Setup {
     /// Use this model directly. Otherwise discover models at the configured endpoint.
     #[arg(long)]
     model: Option<String>,
-    /// Required by Messages. Chat uses the provider default when omitted.
+    /// Override generation length. Needed for Messages if no limit was found.
     #[arg(long)]
     max_output: Option<u32>,
+    /// Supply a missing context window for an unlisted model.
+    #[arg(long)]
+    context_window: Option<u32>,
     /// Read an API key from stdin. Never pass the key in command arguments.
     #[arg(long)]
     key_stdin: bool,
@@ -70,8 +73,8 @@ pub(super) async fn setup(profile: &Profile, setup: Setup) -> Result<Value> {
     let mut cfg = Config::connection(provider, base, auth)?;
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
     let mut limit = setup.max_output;
-    cfg.model = if let Some(id) = setup.model {
-        id
+    let mut details = if let Some(id) = setup.model {
+        cfg.lookup(&[id]).await?.remove(0)
     } else {
         if interactive {
             eprintln!("  Looking up models…");
@@ -92,10 +95,7 @@ pub(super) async fn setup(profile: &Profile, setup: Setup) -> Result<Value> {
                 if interactive {
                     eprintln!("  Selected {}", choice.id);
                 }
-                if provider.messages() {
-                    limit = limit.or(choice.max_output);
-                }
-                choice.id.clone()
+                choice.clone()
             }
             Err(_) => {
                 if interactive {
@@ -103,11 +103,18 @@ pub(super) async fn setup(profile: &Profile, setup: Setup) -> Result<Value> {
                         "  No models returned by /models. Check the endpoint or enter a model manually."
                     );
                 }
-                ask("Model ID")?
+                cfg.lookup(&[ask("Model ID")?]).await?.remove(0)
             }
         }
     };
-    cfg.max_output = match limit {
+    if details.context_window.is_none() && setup.context_window.is_some() {
+        details.context_window = setup.context_window;
+        details.context_window_source = Some(Source::Manual);
+    }
+    if provider.messages() {
+        limit = limit.or(details.max_output);
+    }
+    let selected = match limit {
         None if provider.messages() => Some(
             ask("Maximum output tokens supported by the model")?
                 .parse()
@@ -115,6 +122,7 @@ pub(super) async fn setup(profile: &Profile, setup: Setup) -> Result<Value> {
         ),
         v => v,
     };
+    cfg.choose(details, selected)?;
     cfg.save(profile)?;
     Ok(
         json!({"configured":true,"provider":provider,"model":cfg.model,"usesKey":cfg.has_auth(),"profile":profile.path()}),

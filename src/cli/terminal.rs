@@ -47,6 +47,30 @@ pub(super) fn stdin_prompt() -> Result<String> {
     Ok(text)
 }
 
+pub(super) fn cost_label(event: &Value) -> Option<String> {
+    let cost = &event["cost"];
+    let value = cost["usd"].as_f64()?;
+    let amount = if value > 0.0 && value < 0.000001 {
+        "<$0.000001".to_owned()
+    } else {
+        let text = format!("{value:.6}");
+        let trim = text.trim_end_matches('0');
+        let decimals = trim.split_once('.').map_or(0, |(_, s)| s.len()).max(2);
+        format!("≈USD {value:.decimals$}")
+    };
+    let basis = if cost["equivalent"] == true {
+        " API equivalent"
+    } else {
+        ""
+    };
+    let note = if cost["interrupted"].as_u64().unwrap_or(0) > 0 {
+        " · interrupted calls excluded"
+    } else {
+        ""
+    };
+    Some(format!("{amount}{basis}{note}"))
+}
+
 pub(super) async fn request(agent: &Agent, goal: &str, as_json: bool) -> Result<()> {
     let newline = Cell::new(false);
     let sink = |event: &Value| {
@@ -88,6 +112,11 @@ pub(super) async fn request(agent: &Agent, goal: &str, as_json: bool) -> Result<
                 "[{}]",
                 printable(event["reason"].as_str().unwrap_or_default())
             ),
+            Some("completed") => {
+                if let Some(cost) = cost_label(event) {
+                    eprintln!("[{cost}]");
+                }
+            }
             Some("result") if event["ok"] == false => eprintln!("[tool failed]"),
             Some("truncated") => eprintln!("[continuing an interrupted reply]"),
             Some("compact") => eprintln!("[compacted working context]"),

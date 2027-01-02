@@ -307,6 +307,8 @@ async function test(exe) {
           data: [
             { id: 'local-demo', context_length: 32768, max_output_tokens: 4096 },
             { id: 'second-model' },
+            { id: 'gpt-6.3-astra' },
+            { id: 'partial-model', context_length: 64000 },
           ],
         }),
       )

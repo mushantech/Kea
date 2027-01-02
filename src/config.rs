@@ -1,13 +1,16 @@
 //! A single atomic profile binds credentials to a protocol and exact URL.
 //! Project files and environment defaults never choose a destination for a saved key.
+mod catalog;
 pub mod desktop;
 mod models;
+mod pricing;
 use crate::{
     Profile,
     error::{CONFIG, Result, UNCONFIGURED},
     storage,
 };
-pub use models::Model;
+pub use models::{Model, Source};
+pub use pricing::{Pricing, Rates};
 use reqwest::{RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -63,9 +66,18 @@ pub struct Config {
     credential: Credential,
     binding: String,
     #[serde(skip)]
+    details: Option<Model>,
+    #[serde(skip)]
     desktop: Option<std::sync::Arc<desktop::Metadata>>,
 }
 
+// Numeric metadata is optional and isolated from the credential format, so
+// an older CLI can still load the same config after rollback.
+#[derive(Serialize, Deserialize)]
+struct Selection {
+    binding: String,
+    model: Model,
+}
 fn loopback(url: &Url) -> bool {
     url.host_str().is_some_and(|h| {
         h == "localhost"
@@ -84,8 +96,9 @@ impl Config {
         credential: Credential,
     ) -> Result<Self> {
         let mut cfg = Self::connection(provider, base_url, credential)?;
-        cfg.model = model;
-        cfg.max_output = max_output;
+        let mut details = Model::named(&model);
+        catalog::Directory::default().fill(&cfg.endpoint()?, &mut details);
+        cfg.choose(details, max_output)?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -105,6 +118,7 @@ impl Config {
             credential,
             binding: String::new(),
             desktop: None,
+            details: None,
         };
         cfg.binding = cfg.binding()?;
         cfg.validate_connection()?;
@@ -192,7 +206,17 @@ impl Config {
             return desktop::select(self);
         }
         let bytes = Zeroizing::new(serde_json::to_vec_pretty(self).map_err(|_| CONFIG)?);
-        storage::save(&profile.root.join("config.json"), &bytes)
+        storage::save(&profile.root.join("config.json"), &bytes)?;
+        let mut model = self.details();
+        model.efforts.clear();
+        model.display_name = None;
+        if let Ok(data) = serde_json::to_vec(&Selection {
+            binding: self.binding.clone(),
+            model,
+        }) {
+            let _ = storage::save(&profile.root.join("model-details.json"), &data);
+        }
+        Ok(())
     }
     pub fn load(profile: &Profile) -> Result<Self> {
         if let Some(config) = desktop::current()? {
@@ -203,8 +227,16 @@ impl Config {
             return Err(UNCONFIGURED);
         }
         let bytes = storage::read(&path, 32 * 1024)?;
-        let config: Self = serde_json::from_slice(&bytes).map_err(|_| CONFIG)?;
+        let mut config: Self = serde_json::from_slice(&bytes).map_err(|_| CONFIG)?;
         config.validate()?;
+        if let Ok(data) = storage::read(&profile.root.join("model-details.json"), 32 * 1024)
+            && let Ok(selected) = serde_json::from_slice::<Selection>(&data)
+            && selected.binding == config.binding
+            && selected.model.id == config.model
+            && selected.model.valid()
+        {
+            config.details = Some(selected.model);
+        }
         Ok(config)
     }
     pub(crate) fn secret(&self) -> Result<Zeroizing<String>> {

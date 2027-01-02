@@ -19,10 +19,17 @@ fn names(raw: &str) -> Vec<String> {
         raw.split(',').map(String::from).collect()
     }
 }
+fn valid_text(text: &str) -> bool {
+    text.len() <= 2048 && !text.chars().any(char::is_control) && text.trim() == text
+}
 fn parse(raw: &str, state: &Frame) -> Trial<Plan> {
     let mut plan = Plan::default();
     let mut rest = raw;
     while !rest.is_empty() {
+        if let Some(cue) = rest.strip_prefix("cue=") {
+            plan.cue = cue.to_owned();
+            break;
+        }
         if let Some(note) = rest.strip_prefix("note=") {
             plan.note = note.to_owned();
             break;
@@ -42,8 +49,8 @@ fn parse(raw: &str, state: &Frame) -> Trial<Plan> {
         }
     }
     if plan.encode() != raw
-        || plan.note.chars().any(char::is_control)
-        || plan.note.len() > 2048
+        || !valid_text(&plan.cue)
+        || !valid_text(&plan.note)
         || plan.compact > 100
         || (!state.review && plan.pause)
         || (state.review && !matches!(raw, "" | "pause"))
@@ -84,6 +91,7 @@ impl Case {
     pub(super) fn valid_plan(&self) -> bool {
         self.state.as_ref().is_none_or(|frame| {
             frame.step > 0
+                && valid_text(&frame.previous)
                 && !frame.items.iter().any(|s| s.contains('\0'))
                 && frame
                     .items
@@ -201,6 +209,7 @@ impl Runtime {
     ) -> Vec<String> {
         let mut frame = Frame {
             step,
+            previous: std::mem::take(&mut ctx.cue),
             persistent,
             ..Frame::default()
         };
@@ -220,10 +229,14 @@ impl Runtime {
                     feed.emit(json!({"kind":"context","turn":step,"source":"harness","revision":self.revision,
                         "status":"edited","before":before,"after":ctx.runtime_items().len()}));
                 }
-                if !plan.hide.is_empty() || plan.compact != 0 && plan.compact != BASE_COMPACTION {
+                ctx.cue = plan.cue;
+                if !plan.hide.is_empty()
+                    || !ctx.cue.is_empty()
+                    || plan.compact != 0 && plan.compact != BASE_COMPACTION
+                {
                     feed.emit(
                         json!({"kind":"method","status":"applied","revision":self.revision,
-                        "turn":step,"hidden":plan.hide,"compact":plan.compact}),
+                        "turn":step,"hidden":plan.hide,"compact":plan.compact,"temporaryCue":!ctx.cue.is_empty()}),
                     );
                 }
                 plan.hide

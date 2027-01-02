@@ -13,6 +13,7 @@ import {
   runProbe,
   validModel,
   validate,
+  withLimits,
 } from './channel.mjs'
 import { ChatGPTReconnect, signInChatGPT, refreshChatGPT, revokeChatGPT } from './chatgpt.mjs'
 import { claude, cleanClaude } from './claude.mjs'
@@ -24,28 +25,15 @@ const allowed = ['chat', 'messages', 'messages-bearer', 'responses']
 // This explicit projection is the entire public data contract for Settings.
 // API keys, authorization grants and CLI profile files never go to a renderer.
 function view(c) {
-  const {
-    id,
-    label,
-    provider,
-    source,
-    models,
-    model,
-    discovery,
-    maxOutput,
-    contextWindow,
-    reports,
-  } = c
+  const { id, label, provider, source, models, model, discovery, reports } = c
   return {
     id,
     label,
     provider,
     source,
-    models,
+    models: models.map((m) => withLimits(c, m)),
     model,
     discovery,
-    maxOutput,
-    contextWindow,
     reports,
     baseUrl: c.baseUrl,
     issue: c.issue,
@@ -58,8 +46,7 @@ function fresh(channel) {
     id: randomUUID(),
     models: [],
     model: '',
-    maxOutput: null,
-    contextWindow: null,
+    overrides: [],
     reports: [],
     ...channel,
   }
@@ -68,6 +55,16 @@ function validateLimits(params) {
   for (const value of [params.maxOutput, params.contextWindow])
     requireValue(value == null || limit(value), 'Use a positive whole number for each token limit.')
   return { maxOutput: params.maxOutput ?? null, contextWindow: params.contextWindow ?? null }
+}
+function migrateLimits(channel) {
+  const { maxOutput, contextWindow, ...rest } = channel
+  if (!rest.overrides) {
+    rest.overrides =
+      validModel(rest.model) && (limit(maxOutput) || limit(contextWindow))
+        ? [{ id: rest.model, maxOutput: limit(maxOutput), contextWindow: limit(contextWindow) }]
+        : []
+  }
+  return rest
 }
 function hints(c) {
   if (!validModel(c.model) || (c.secret && c.model.includes(c.secret))) return []
@@ -108,6 +105,42 @@ export async function startAccounts(host) {
     paths.appData = app.getPath('appData')
   } catch {}
   const probe = host.probe ?? runProbe
+  // Explicitly local. A missing or old reference file must never block an import.
+  async function resolve(c, ids, signal) {
+    if (!ids.length) return []
+    try {
+      const rows = host.lookup
+        ? await host.lookup(c, ids)
+        : await runProbe(resourcesPath, c, null, signal, ids)
+      const byId = new Map(rows.map((m) => [m.id, m]))
+      return ids.map((id) => byId.get(id) ?? { id })
+    } catch {
+      signal?.throwIfAborted()
+      return ids.map((id) => ({ id }))
+    }
+  }
+  async function previousChannel(channel) {
+    const c = migrateLimits(channel)
+    if (c.issue || c.metadataVersion === 1 || !c.models?.length) return c
+    const ids = c.models.map((m) => m.id)
+    const references = await resolve(c, ids)
+    const models = c.models.map((model, i) => {
+      const ref = references[i]
+      return {
+        ...model,
+        max_output: model.max_output || ref.max_output,
+        max_output_source: model.max_output
+          ? (model.max_output_source ?? 'provider')
+          : ref.max_output_source,
+        context_window: model.context_window || ref.context_window,
+        context_window_source: model.context_window
+          ? (model.context_window_source ?? 'provider')
+          : ref.context_window_source,
+        pricing: model.pricing ?? ref.pricing,
+      }
+    })
+    return { ...c, models, metadataVersion: 1 }
+  }
   const loginChatGPT = host.loginChatGPT ?? signInChatGPT
   const refreshPlan = host.refreshChatGPT ?? refreshChatGPT
   const revokePlan = host.revokeChatGPT ?? revokeChatGPT
@@ -125,6 +158,8 @@ export async function startAccounts(host) {
   try {
     await cleanClaude(userData)
     state = await store.load()
+    for (const [index, channel] of state.channels.entries())
+      state.channels[index] = await previousChannel(channel)
     // The preview stored a global client ID in addition to each account.
     // Only the verified account's own registration can be reused.
     delete state.chatgptClient
@@ -209,10 +244,22 @@ export async function startAccounts(host) {
         )
         return c
       }
-      return { ...c, discovery: 'manual', models: hints(c) }
+      return {
+        ...c,
+        discovery: 'manual',
+        models: await resolve(
+          c,
+          hints(c).map((m) => m.id),
+          signal,
+        ),
+        metadataVersion: 1,
+      }
     }
-    const first = models.find((item) => item.id === c.model) || models[0]
-    return { ...c, models, model: first.id, discovery: 'listed' }
+    const first =
+      models.find((item) => item.id === c.model) ||
+      models.find((item) => ready({ ...c, model: item.id, models: [item] })) ||
+      models[0]
+    return { ...c, models, model: first.id, discovery: 'listed', metadataVersion: 1 }
   }
   // Retain the per-account registration through sign-out, without saving
   // a token that has expired, been revoked or lacks plan consent.
@@ -355,8 +402,13 @@ export async function startAccounts(host) {
           baseUrl,
           secret,
           ...(old ? { id: old.id } : {}),
-          ...(same ? { model: old.model, reports: secret === old.secret ? old.reports : [] } : {}),
-          ...validateLimits(p),
+          ...(same
+            ? {
+                model: old.model,
+                reports: secret === old.secret ? old.reports : [],
+                overrides: old.overrides,
+              }
+            : {}),
         })
         const result = await discover(validate(c), signal)
         if (old && state.active === old.id && url && !ready(result))
@@ -383,8 +435,7 @@ export async function startAccounts(host) {
               ? {
                   model: old.model,
                   reports: old.reports,
-                  maxOutput: old.maxOutput,
-                  contextWindow: old.contextWindow,
+                  overrides: old.overrides,
                 }
               : {}),
           })
@@ -455,8 +506,21 @@ export async function startAccounts(host) {
           manual || c.models.some((m) => m.id === p.model),
           'Select a model from this channel.',
         )
-        const next = validate({ ...c, label: p.label, model: p.model, ...validateLimits(p) })
-        if (manual) next.models = [{ id: p.model }]
+        const next = validate({ ...c, label: p.label, model: p.model })
+        if (manual) next.models = await resolve(next, [p.model], signal)
+        const detected = next.models.find((m) => m.id === p.model)
+        const limits = validateLimits(p)
+        const maxOutput = detected.max_output ? null : limits.maxOutput
+        const contextWindow = detected.context_window ? null : limits.contextWindow
+        const total = contextWindow || detected.context_window
+        const output = maxOutput || detected.max_output
+        requireValue(
+          !(total && output && output > total && (maxOutput || contextWindow)),
+          'The output limit cannot exceed the context window. Check both values.',
+        )
+        next.overrides = (c.overrides ?? []).filter((item) => item.id !== p.model)
+        if (maxOutput || contextWindow)
+          next.overrides.push({ id: p.model, maxOutput, contextWindow })
         requireValue(
           ready(next),
           'Enter the output token limit documented by this Messages provider.',
@@ -556,6 +620,17 @@ export async function startAccounts(host) {
   }
   async function invoke(method, params = {}) {
     if (method === 'state') return snapshot()
+    if (method === 'lookup') {
+      const c = channel(params.id)
+      requireValue(
+        c.discovery !== 'listed' &&
+          validModel(params.model) &&
+          (!c.secret || !params.model.includes(c.secret)),
+        'Enter a valid model ID.',
+      )
+      const [info] = await resolve(c, [params.model])
+      return withLimits(c, info)
+    }
     if (method === 'cancel') {
       if (['check', 'oauth', 'import', 'refresh', 'api'].includes(operation?.method))
         operation.controller.abort()

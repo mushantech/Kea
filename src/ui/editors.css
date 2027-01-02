@@ -562,6 +562,48 @@
   font-weight: 600;
   margin-left: auto;
 }
+#usageBar[hidden] {
+  display: none;
+}
+.usage-cost {
+  background: var(--sheet-fill);
+  padding: 13px 15px;
+  margin-top: 16px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-cost > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.usage-cost strong {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.usage-cost p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--sheet-muted);
+  overflow-wrap: anywhere;
+}
+#activeRates {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  margin-top: 9px;
+}
+.byline {
+  flex-wrap: wrap;
+}
+.byline .reply-cost {
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
 #usageBar {
   appearance: none;
   width: 100%;

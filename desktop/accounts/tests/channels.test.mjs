@@ -381,3 +381,67 @@ test('Only a trusted top frame can open settings, and links are HTTP(S) only', (
   assert.equal(system.KEA_BASH, join('resources', 'git', 'bin', 'bash.exe'))
   assert.equal(system.Path.split(';').at(-1), 'other')
 })
+
+test('Limits follow one model through switching, disappearance, refresh and redetection', async (t) => {
+  const alias = '__proto__'
+  let list = [{ id: alias }, { id: 'named', context_window: 32000, max_output: 4096 }]
+  const { accounts, sent } = await app(t, { probe: async () => list })
+  const { active: id } = await accounts.invoke('api', channel())
+  const choose = (model, limits) =>
+    accounts.invoke('configure', { id, label: 'My channel', model, ...limits })
+  await assert.rejects(choose(alias, { contextWindow: 2000, maxOutput: 3000 }), /cannot exceed/)
+  await choose(alias, { contextWindow: 64000, maxOutput: 8000 })
+  await accounts.invoke('start', { id })
+  assert.equal(sent.at(-1).maxOutput, 8000)
+  const known = await choose('named', { contextWindow: 500, maxOutput: 200 })
+  assert.equal(sent.at(-1).maxOutput, null)
+  assert.equal(known.channels[0].models[1].context_window, 32000)
+  list = [list[1]]
+  await accounts.invoke('refresh', { id })
+  list = [{ id: alias }, ...list]
+  const back = await accounts.invoke('refresh', { id })
+  assert.equal(back.channels[0].models[0].max_output, 8000)
+  assert.equal(back.channels[0].models[0].context_window_source, 'manual')
+  list[0] = { id: alias, context_window: 128000, context_window_source: 'provider' }
+  const update = await accounts.invoke('refresh', { id })
+  assert.equal(update.channels[0].models[0].context_window, 128000)
+  assert.equal(update.channels[0].models[0].max_output, 8000)
+  assert.equal(update.channels[0].models[1].max_output, 4096)
+  const second = await accounts.invoke('api', {
+    ...channel(),
+    label: 'Beta',
+    baseUrl: 'https://beta.example.test/v1',
+  })
+  assert.equal(second.channels.find((c) => c.id !== id).models[0].max_output, undefined)
+})
+test('Manual model entry reuses local reference data without another provider request', async (t) => {
+  let probes = 0
+  const { accounts, sent } = await app(t, {
+    probe: async () => {
+      probes++
+      throw Error('no listing')
+    },
+    lookup: async (_channel, ids) =>
+      ids.map((id) =>
+        id === 'public-model' ? { id, context_window: 32000, max_output: 4096 } : { id },
+      ),
+  })
+  const c = { ...channel(), provider: 'messages' }
+  const first = await accounts.invoke('api', c)
+  const settings = { id: first.channels[0].id, label: c.label, model: 'public-model' }
+  const found = await accounts.invoke('lookup', settings)
+  assert.equal(found.max_output, 4096)
+  assert(!found.pricing)
+  assert(!first.channels[0].ready)
+  await assert.rejects(accounts.invoke('lookup', { ...settings, model: c.secret }), /valid model/)
+  const saved = await accounts.invoke('configure', settings)
+  assert(saved.channels[0].ready)
+  await accounts.invoke('start', { id: settings.id })
+  assert.equal(sent.at(-1).maxOutput, 4096)
+  const alias = { ...settings, model: 'private', maxOutput: 6144, contextWindow: 100000 }
+  await accounts.invoke('configure', alias)
+  await accounts.invoke('configure', settings)
+  assert.equal((await accounts.invoke('lookup', alias)).max_output, 6144)
+  assert.equal(sent.at(-1).maxOutput, 4096)
+  assert.equal(probes, 1)
+})

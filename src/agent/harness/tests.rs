@@ -327,6 +327,8 @@ fn initial_source_is_the_running_policy_and_cannot_win_against_itself() {
         "keep=h0,h0",
         "compact=101",
         "note=a\nb",
+        "cue=a\nb",
+        "cue= ",
         "keep=h9",
         "grant=full",
     ] {

@@ -243,7 +243,10 @@ function finish(event, replay) {
       kea.draft(input.value)
     }
   }
-  if (event.kind === 'completed') turns.finish(current)
+  if (event.kind === 'completed') {
+    turns.finish(current)
+    receipt(current.querySelector('.byline'), current.dataset.id, event.cost)
+  }
   if (
     current.dataset.work &&
     (event.kind === 'error' || ['blocked', 'unverified'].includes(event.outcome))
@@ -268,6 +271,7 @@ function finish(event, replay) {
       .querySelector('.byline')
       .append(element('small', event.tokens.toLocaleString() + ' tokens'))
   if (!replay) {
+    showContext()
     active = null
     started = 0
     controls()
@@ -342,7 +346,14 @@ function eventBody(e, replay = false) {
       current.append(element('p', 'Continuing an interrupted reply', 'note'))
       break
     case 'method':
-      current.append(element('p', e.kind + ' · ' + e.status, 'note'))
+      {
+        const parts = ['Rust harness', e.status]
+        if (e.hidden?.length) parts.push('Hidden for this call · ' + e.hidden.join(', '))
+        if (e.compact) parts.push('Compact ' + e.compact + '% on overflow')
+        if (e.status === 'fallback' || e.status === 'failed')
+          parts.push('Using the built-in policy')
+        current.append(element('p', parts.join(' · '), 'note'))
+      }
       break
     case 'interrupted':
       current.append(element('p', 'Previous task interrupted. Check the transcript.', 'note'))

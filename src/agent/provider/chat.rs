@@ -12,7 +12,7 @@ struct Decoder {
     sent: usize,
     calls: Vec<Call>,
     reason: Option<String>,
-    tokens: Option<(u64, u64)>,
+    usage: Option<super::Usage>,
     done: bool,
 }
 struct Sink<'a> {
@@ -28,11 +28,8 @@ impl Decoder {
         if self.done {
             return Err(INVALID_TURN);
         }
-        if let Some((input, output)) = packet["usage"]["prompt_tokens"]
-            .as_u64()
-            .zip(packet["usage"]["completion_tokens"].as_u64())
-        {
-            self.tokens = Some((input, output));
+        if let Some(usage) = super::Usage::chat(&packet["usage"]) {
+            self.usage = Some(usage);
         }
         let choices = packet["choices"].as_array().ok_or(INVALID_TURN)?;
         if choices.is_empty() && packet["usage"].is_object() {
@@ -169,17 +166,17 @@ impl Decoder {
             return Err(INVALID_TURN);
         }
         self.emit(sink, true)?;
-        let tokens = self.tokens.map(|(input, output)| {
-            sink.feed
-                .emit(json!({"kind":"usage","turn":sink.step,"input":input,"output":output}));
-            input.saturating_add(output)
-        });
+        if let Some(record) = self.usage {
+            let mut event = record.event();
+            event["turn"] = json!(sink.step);
+            sink.feed.emit(event);
+        }
         Ok(Turn {
             content: self.text,
             calls: self.calls,
             truncated,
             at_window: false,
-            tokens,
+            usage: self.usage,
         })
     }
 }

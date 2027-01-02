@@ -254,7 +254,6 @@ $('api').onclose = () => {
 $('api-form').onsubmit = (e) => {
   e.preventDefault()
   const previous = state.channels.map((c) => c.id)
-  const old = saved(apiId)
   act(
     'api',
     {
@@ -263,8 +262,6 @@ $('api-form').onsubmit = (e) => {
       baseUrl: $('api-base').value.trim(),
       provider: $('api-protocol').value,
       secret: $('api-key').value.trim(),
-      maxOutput: old?.maxOutput,
-      contextWindow: old?.contextWindow,
     },
     () => {
       $('api-key').value = ''
@@ -274,22 +271,138 @@ $('api-form').onsubmit = (e) => {
     },
   )
 }
+let lookupTimer
+let lookupGeneration = 0
+let displayedModel = ''
+const modelDrafts = new Map()
+const whole = new Intl.NumberFormat('en-US')
+const dollars = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 8,
+})
+const sources = {
+  provider: 'Channel',
+  catalog: 'models.dev',
+  bundled: 'Built-in reference',
+  manual: 'Custom',
+}
+function captureLimits() {
+  if (displayedModel) {
+    modelDrafts.set(displayedModel, {
+      max_output: $('max-output').value,
+      context_window: $('context-window').value,
+    })
+  }
+}
+function rateText(rates) {
+  const parts = ['Input ' + dollars.format(rates.input), 'Output ' + dollars.format(rates.output)]
+  if (rates.cache_read != null) parts.push('Cache read ' + dollars.format(rates.cache_read))
+  if (rates.cache_write != null) parts.push('Cache write ' + dollars.format(rates.cache_write))
+  return parts.join('  ·  ')
+}
+function modelSummary(c, m) {
+  const box = $('model-facts')
+  box.replaceChildren()
+  const facts = make('div', null, 'limits')
+  for (const [field, title] of [
+    ['context_window', 'Context window'],
+    ['max_output', 'Max output tokens'],
+  ]) {
+    if (!m?.[field] || m[field + '_source'] === 'manual') continue
+    const fact = make('div')
+    const origin = sources[m[field + '_source']] ?? sources.provider
+    fact.append(make('span', title), make('strong', whole.format(m[field])), make('small', origin))
+    facts.append(fact)
+  }
+  if (facts.children.length) box.append(facts)
+  const pricing = m?.pricing
+  const rates = make('div', null, 'rates')
+  if (pricing) {
+    const basis = c.source === 'chatgpt' ? 'API equivalent' : 'Estimated API cost'
+    rates.append(make('span', basis + ' per 1M tokens · ' + (sources[pricing.source] ?? 'Channel')))
+    rates.append(make('div', rateText(pricing)))
+    if (pricing.tiers?.length) {
+      const more = make('details')
+      more.append(make('summary', 'Long-context rates'))
+      for (const tier of pricing.tiers) {
+        more.append(
+          make('span', 'Above ' + whole.format(tier.above) + ' input tokens'),
+          make('div', rateText(tier)),
+        )
+      }
+      rates.append(more)
+    }
+    if (c.source === 'chatgpt') rates.append(make('small', 'Actual usage depends on your plan.'))
+  } else {
+    rates.append(
+      make('span', 'Price unknown'),
+      make('div', 'This model can be used without a cost estimate.'),
+    )
+  }
+  box.append(rates)
+}
+function renderLimits(c, m) {
+  displayedModel = m?.id ?? ''
+  const draft = modelDrafts.get(displayedModel)
+  const messages = c.provider.startsWith('messages') || c.provider === 'claude-platform'
+  for (const [field, id] of [
+    ['max_output', 'max-output'],
+    ['context_window', 'context-window'],
+  ]) {
+    const input = $(id)
+    const automatic = Boolean(m?.[field] && m[field + '_source'] !== 'manual')
+    input.parentElement.hidden = input.disabled = automatic || !displayedModel
+    input.required = !input.disabled && messages && field === 'max_output'
+    input.value = input.disabled ? '' : (draft?.[field] ?? m?.[field] ?? '')
+    input.placeholder = input.required ? 'Required' : 'Optional'
+  }
+  const missing = !$('max-output').disabled || !$('context-window').disabled
+  $('manual-limits').hidden = !missing
+  $('model-facts').hidden = !displayedModel
+  if (displayedModel) modelSummary(c, m)
+  text(
+    $('limit-note'),
+    !missing
+      ? ''
+      : $('max-output').required
+        ? 'Messages needs an output limit. Enter the maximum from your provider.'
+        : 'Only missing limits are editable. Leave them blank to use the provider defaults.',
+  )
+  $('save-channel').disabled = false
+}
 function limits() {
   const c = saved(editing)
-  const m = c.models.find((item) => item.id === $('model').value)
-  const messages = c.provider.startsWith('messages') || c.provider === 'claude-platform'
-  $('max-output').disabled = Boolean(m?.max_output && messages) || c.source === 'chatgpt'
-  $('max-output').required = messages && !m?.max_output
-  $('max-output').placeholder = messages ? 'Required' : 'Provider default'
-  $('max-output').value = (messages ? m?.max_output : null) || c.maxOutput || ''
-  $('context-window').disabled = Boolean(m?.context_window)
-  $('context-window').value = m?.context_window || c.contextWindow || ''
-  $('limit-note').textContent =
-    messages && !m?.max_output
-      ? 'The provider did not return an output limit. Enter the documented maximum for this model.'
-      : 'Limits use provider metadata when available. The context window controls the usage meter.'
+  const id = $('manual').hidden ? $('model').value : $('model-id').value.trim()
+  const choice = c.models.find((m) => m.id === id)
+  const generation = ++lookupGeneration
+  clearTimeout(lookupTimer)
+  if (choice || !id || c.discovery === 'listed') return renderLimits(c, choice)
+  displayedModel = ''
+  $('model-facts').hidden = true
+  $('manual-limits').hidden = true
+  $('save-channel').disabled = true
+  text($('limit-note'), 'Checking the local model reference…')
+  lookupTimer = setTimeout(async () => {
+    let ref
+    try {
+      ref = await host.invoke('lookup', { id: c.id, model: id })
+    } catch {}
+    if (generation === lookupGeneration && $('configure').open)
+      renderLimits(c, ref?.id === id ? ref : { id })
+  }, 220)
 }
-$('model').onchange = limits
+$('model').onchange = $('model-id').oninput = () => {
+  captureLimits()
+  limits()
+}
+$('configure').onclose = () => {
+  clearTimeout(lookupTimer)
+  lookupGeneration++
+  modelDrafts.clear()
+  displayedModel = ''
+}
 function configure(id) {
   editing = id
   const c = saved(id)
@@ -332,25 +445,32 @@ function configure(id) {
   text($('configure').querySelector('.error'))
   if (!$('configure').open) $('configure').showModal()
 }
-$('list-models').onclick = () =>
+$('list-models').onclick = () => {
+  captureLimits()
+  const active = $('model').value
+  const manual = $('model-id').value
   act('refresh', { id: editing }, () => {
     const name = $('channel-name').value
     configure(editing)
+    if (!$('manual').hidden) $('model-id').value = manual
+    else if (saved(editing).models.some((m) => m.id === active)) $('model').value = active
+    limits()
     $('channel-name').value = name
     if (state.notice) errors(state.notice)
   })
+}
 const numeric = (id) => ($(id).disabled || !$(id).value ? null : Number($(id).value))
 $('configure-form').onsubmit = (e) => {
   e.preventDefault()
-  const c = saved(editing)
+  if ($('save-channel').disabled) return
   act(
     'configure',
     {
       id: editing,
       label: $('channel-name').value.trim(),
       model: $('manual').hidden ? $('model').value : $('model-id').value.trim(),
-      maxOutput: $('max-output').disabled ? c.maxOutput : numeric('max-output'),
-      contextWindow: $('context-window').disabled ? c.contextWindow : numeric('context-window'),
+      maxOutput: numeric('max-output'),
+      contextWindow: numeric('context-window'),
     },
     () => $('configure').close(),
   )

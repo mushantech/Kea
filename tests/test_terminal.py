@@ -136,6 +136,33 @@ class Terminal(unittest.TestCase):
                 self.assertEqual(json.loads((self.home / "config.json").read_text())["max_output"], 34567)
                 self.assertEqual(len(self.cli("models")[0]["models"]), 2)
 
+    def test_public_limits_supplement_provider_results_and_aliases_stay_selectable(self):
+        page={"/v1/models":{"data":[
+            {"id":"claude-opus-5-6", "context_window":262144},
+            {"id":"tenant-alias", "context_length":50000},
+            {"id":"other", "max_tokens":"4096","pricing":{"prompt":"0.000005","completion":"0.000017"}},
+        ]}}
+        with models(self,page,"messages") as (args,paths):
+            self.assertEqual(self.cli(*args)[0]["model"],"claude-opus-5-6")
+            self.assertEqual(json.loads((self.home/"config.json").read_text())["max_output"],128000)
+            result=self.cli("models")[0]["models"]
+            self.assertEqual(result[0]["context_window"],262144)
+            self.assertEqual(result[0]["context_window_source"],"provider")
+            self.assertEqual(result[0]["max_output_source"],"bundled")
+            self.assertEqual(result[0]["pricing"]["input"],4)
+            self.assertEqual(result[1]["id"],"tenant-alias")
+            self.assertNotIn("pricing",result[1])
+            self.assertIsNone(result[1]["max_output"])
+            self.assertEqual(result[2]["max_output"],4096)
+            self.assertAlmostEqual(result[2]["pricing"]["output"],17)
+            paths.clear()
+            self.cli(*args, "--model", "claude-opus-5.5")
+            self.assertEqual(paths,[])
+            self.cli(*args, "--model","tenant-alias","--max-output","777","--context-window","8192")
+            details=json.loads((self.home/"model-details.json").read_text())
+            self.assertEqual(details["model"]["context_window"],8192)
+            self.assertNotIn(self.key, json.dumps(details))
+
     def test_terminal_picks_from_list_and_only_prompts_if_unavailable(self):
         with models(self, {"/v1/models": {"data": ["first", "second"]}}) as (args, paths):
             with terminal(self, *args) as (expect, _, proc, log):

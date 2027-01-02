@@ -193,6 +193,55 @@ class Desktop(unittest.TestCase):
             self.assertEqual(set(json.loads(req["messages"][1]["content"])), {"goal","permissions","proposal","project"})
         self.assertTrue(json.loads(self.seen[-1]["messages"][-1]["content"])["denied"])
 
+    def test_price_estimates_include_delegation_review_cache_and_changing_tiers_once(self):
+        prices = dict(source="provider", input=2, output=10, cache_read=0.5,
+                      tiers=[dict(above=100, input=4, output=20, cache_read=1)])
+        self.cfg["models"][0]["pricing"] = prices
+        self.cfg["subscription"] = True
+        self.control(self.cfg)
+        self.action("work", work="persistent")
+
+        def metered(reply, n, cached=0):
+            reply.insert(-1, {"choices": [], "usage": {"prompt_tokens": n, "completion_tokens": 2,
+                          "prompt_tokens_details": {"cached_tokens": cached}}})
+            return reply
+        self.replies.extend([
+            metered(tool(call("bash", {"script": "printf child | kea-model", "model": True})),100,20),
+            metered(text("result"),25),metered(text("accepted"),150,40),
+            metered(verdict("complete"),35)
+        ])
+        self.send("Validate the delegation before replying.")
+        reply = self.wait()
+        self.assertEqual(reply["stats"]["tokens"], 318)
+        cost = reply["stats"]["cost"]
+        self.assertEqual((cost["requests"], cost["reported"]), (4,4))
+        self.assertEqual((cost["inputTokens"],cost["outputTokens"],cost["cacheReadTokens"]),(310,8,60))
+        self.assertTrue(cost["equivalent"])
+        self.assertAlmostEqual(cost["usd"], (190+70+520+90)/1_000_000)
+        self.assertEqual(self.snapshot()["history"][-1]["stats"]["cost"], cost)
+        self.assertTrue(all(r["stream_options"]["include_usage"] for r in self.seen))
+        self.action("work", work="standard")
+        self.replies.append(text("no report"))
+        self.send("Another")
+        missing = self.wait()["stats"]
+        self.assertIsNone(missing["cost"]["usd"])
+        self.assertIsNone(missing["tokens"])
+
+    def test_model_limits_do_not_leak_to_another_selection(self):
+        self.cfg["models"] = [{"id": "fixture", "max_output": 123, "max_output_source":"manual"},
+                              {"id":"other","context_window":8000}]
+        self.control({**self.cfg, "maxOutput":123})
+        self.request("models")
+        self.replies.extend([text("ok"),text("ok")])
+        self.action("model", id="other")
+        self.send("Use the new selection")
+        self.wait()
+        self.assertNotIn("max_tokens",self.seen[-1])
+        self.action("model",id="fixture")
+        self.send("Restore")
+        self.wait()
+        self.assertEqual(self.seen[-1]["max_tokens"],123)
+
     def test_completion_checks_retained_followups_without_reading_removed_items(self):
         keep = json.dumps({"items": [{"id": "h1", "text": "User: Case-819\nAssistant: Noted"}]})
         self.replies.extend([
@@ -215,7 +264,51 @@ class Desktop(unittest.TestCase):
         self.assertEqual(payload["recentWorkingMemory"], [{"request": "Case-819", "answer": "Noted"}])
         self.assertNotIn("Deleted-441", json.dumps(review))
         self.assertNotIn("dropped-tool-observation", json.dumps(review))
+        self.assertEqual(payload["actionCount"], 2)
+        self.assertEqual(payload["recentObservations"][0], {
+            "tool":"bash","ordinal":1,"status":"returned","observationRemoved":True})
         self.assertEqual(len(self.snapshot()["history"]), 3)
+
+    def test_long_review_preserves_first_and_last_evidence(self):
+        self.action("work",work="persistent")
+        for n in range(1,26):
+            self.replies.append(tool(call("bash", {"script":f"echo marker-{n:02}"}, f"call-{n}")))
+        self.replies.extend([text("Checked."), verdict("complete")])
+        self.send("Check all 25 records. Verify the first and last.")
+        entry=self.wait()
+        self.assertEqual(entry["stats"]["outcome"],"complete")
+        data=json.loads(self.seen[-1]["messages"][-1]["content"])
+        self.assertEqual(data["actionCount"],25)
+        self.assertEqual([o["ordinal"] for o in data["recentObservations"]],list(range(1,26)))
+        self.assertIn("marker-01",data["recentObservations"][0]["result"])
+        self.assertIn("marker-25",data["recentObservations"][-1]["result"])
+
+    def test_progress_keeps_user_steps_but_never_revives_removed_results(self):
+        marker = secrets.token_hex(16)
+        (self.project/"check-1").write_text("echo " + marker + " >&2\nexit 2\n")
+        purge = """printf '%s' '{"items":[]}' > "$KEA_CONTEXT" """
+        self.replies.extend([
+            tool(call("bash",{"script":"bash check-1"},"first")),
+            tool(call("bash",{"script":purge},"drop")),
+            text("One step."), verdict("blocked"),
+            text("Checked."), verdict("complete")
+        ])
+        self.action("work",work="persistent")
+        task=self.send("Run bash check-1, then bash check-12 and verify both.")
+        entry=self.wait()
+        self.assertEqual(entry["stats"]["outcome"], "blocked")
+        check=json.loads(self.seen[3]["messages"][-1]["content"])
+        self.assertNotIn(marker,json.dumps(check))
+        self.assertEqual(check["recentObservations"][0], {
+            "tool":"bash", "ordinal":1, "status":"failed", "observationRemoved":True,
+            "requestedAction":"bash check-1"})
+        self.assertIn(marker,json.dumps(entry["events"]))
+        self.close(self.process)
+        self.start()
+        self.action("resume",id=secrets.token_hex(16),access=self.access,**{"from":task})
+        self.assertEqual(self.wait()["stats"]["outcome"], "complete")
+        self.assertNotIn(marker,json.dumps(self.seen[4:]))
+        self.assertIn("observationRemoved",json.dumps(self.seen[4]))
 
     def test_progress_review_separate_from_effort_and_resume_after_restart(self):
         self.action("work", work="persistent")

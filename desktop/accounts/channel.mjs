@@ -72,13 +72,33 @@ export function validate(channel) {
 }
 export const isMessages = (provider) =>
   provider === 'claude-platform' || provider.startsWith('messages')
+// A limit belongs to exactly one channel and model. Preserve edits even
+// if a model temporarily disappears from discovery. IDs are never object keys.
+export function withLimits(channel, item) {
+  if (!item) return
+  const manual = channel.overrides?.find((entry) => entry.id === item.id)
+  const model = { ...item }
+  if (!limit(model.max_output) && limit(manual?.maxOutput)) {
+    model.max_output = manual.maxOutput
+    model.max_output_source = 'manual'
+  }
+  if (!limit(model.context_window) && limit(manual?.contextWindow)) {
+    model.context_window = manual.contextWindow
+    model.context_window_source = 'manual'
+  }
+  return model
+}
 export function modelLimits(channel) {
-  const info = channel.models.find((m) => m.id === channel.model)
+  const info = withLimits(
+    channel,
+    channel.models.find((m) => m.id === channel.model),
+  )
   return {
-    maxOutput: isMessages(channel.provider)
-      ? limit(info?.max_output) || limit(channel.maxOutput)
-      : limit(channel.maxOutput),
-    contextWindow: limit(info?.context_window) || limit(channel.contextWindow),
+    maxOutput:
+      isMessages(channel.provider) || info?.max_output_source === 'manual'
+        ? limit(info?.max_output)
+        : null,
+    contextWindow: limit(info?.context_window),
   }
 }
 export function ready(channel) {
@@ -118,10 +138,8 @@ export function payload(channel, protection) {
     'Choose a model and complete the required limits before starting chat.',
   )
   const { provider, baseUrl, secret, model, label, id } = channel
-  const { maxOutput, contextWindow } = modelLimits(channel)
-  const models = channel.models.map((item) =>
-    item.id === model ? { ...item, context_window: contextWindow } : item,
-  )
+  const { maxOutput } = modelLimits(channel)
+  const models = channel.models.map((item) => withLimits(channel, item))
   return {
     channel: id,
     label,
@@ -131,6 +149,7 @@ export function payload(channel, protection) {
     model,
     maxOutput,
     models,
+    subscription: channel.source === 'chatgpt',
     reports: assessment(channel.reports),
     protection,
   }
@@ -138,9 +157,9 @@ export function payload(channel, protection) {
 
 // Model discovery and probes use the exact Rust transport that serves chat.
 // No credential, channel name, prompt or answer is placed on the command line.
-export function runProbe(resources, channel, sample, signal) {
+export function runProbe(resources, channel, sample, signal, lookup) {
   const { provider, baseUrl, secret, model } = validate(channel)
-  const input = { provider, baseUrl, secret }
+  const input = { provider, baseUrl, secret, lookup }
   if (sample)
     Object.assign(input, {
       model,
