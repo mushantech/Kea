@@ -345,6 +345,14 @@ impl<'a> Connection<'a> {
     pub async fn next(&self, ctx: &mut Context, step: u32, feed: &Feed<'_>) -> Result<Turn> {
         let config = self.config;
         let mut body = self.options();
+        // Opt in only on the first-party Responses endpoint, where the
+        // summary option is documented. Compatible gateways may omit it.
+        if config.provider == Provider::Responses
+            && self.effort != Effort::Auto
+            && config.endpoint()?.as_str() == "https://api.openai.com/v1/responses"
+        {
+            body["reasoning"]["summary"] = json!("auto");
+        }
         body["tools"] = tools(self.caps);
         let before = ctx.compactions;
         let raw = ctx.prepare(body, |b| match config.provider {
@@ -388,8 +396,11 @@ impl<'a> Connection<'a> {
         match response.status() {
             StatusCode::OK => (),
             StatusCode::PAYLOAD_TOO_LARGE => return Err(LARGE),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(CONFIG),
-            StatusCode::TOO_MANY_REQUESTS => return Err(retry::rate_limit(response).await),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                return Err(retry::refusal(response, CONFIG).await);
+            }
+            StatusCode::PAYMENT_REQUIRED => return Err(retry::refusal(response, REJECTED).await),
+            StatusCode::TOO_MANY_REQUESTS => return Err(retry::refusal(response, RATE_LIMIT).await),
             StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
                 let message = String::from_utf8_lossy(&limited(response, 64 * 1024).await?)
                     .to_ascii_lowercase();

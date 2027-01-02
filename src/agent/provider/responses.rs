@@ -58,6 +58,9 @@ struct Decoder {
     bytes: usize,
     text: String,
     sent: usize,
+    summary: String,
+    summary_sent: usize,
+    summary_part: Option<(u64, u64)>,
     items: BTreeMap<u64, Value>,
     terminal: Option<Value>,
 }
@@ -68,6 +71,19 @@ impl Decoder {
         if self.sent < end {
             feed.emit(json!({"kind":"text","turn":step,"text":&self.text[self.sent..end]}));
             self.sent = end;
+        }
+        Ok(())
+    }
+    // Only provider-published summaries are displayable. Do not read raw
+    // reasoning, encrypted items or signatures into the transcript.
+    fn emit_summary(&mut self, key: &str, step: u32, feed: &Feed<'_>, last: bool) -> Result<()> {
+        let end = safe_end(&self.summary, self.summary_sent, key)?;
+        let end = if last { self.summary.len() } else { end };
+        if self.summary_sent < end {
+            feed.emit(
+                json!({"kind":"summary","turn":step,"text":&self.summary[self.summary_sent..end]}),
+            );
+            self.summary_sent = end;
         }
         Ok(())
     }
@@ -99,6 +115,19 @@ impl Decoder {
             }
             let mut packet: Value = serde_json::from_str(raw).map_err(|_| INVALID_TURN)?;
             match packet["type"].as_str().ok_or(INVALID_TURN)? {
+                "response.reasoning_summary_text.delta" => {
+                    let part = (
+                        packet["output_index"].as_u64().unwrap_or(0),
+                        packet["summary_index"].as_u64().unwrap_or(0),
+                    );
+                    if self.summary_part.is_some_and(|old| old != part) {
+                        self.summary.push_str("\n\n");
+                    }
+                    self.summary_part = Some(part);
+                    self.summary
+                        .push_str(packet["delta"].as_str().ok_or(INVALID_TURN)?);
+                    self.emit_summary(key, step, feed, false)?;
+                }
                 "response.output_text.delta" | "response.refusal.delta" => {
                     self.text
                         .push_str(packet["delta"].as_str().ok_or(INVALID_TURN)?);
@@ -153,12 +182,26 @@ impl Decoder {
         }
         let mut calls = vec![];
         let mut text = String::new();
+        let streamed_summary = self.summary_part.is_some();
         for item in response["output"].as_array().ok_or(INVALID_TURN)? {
             if !truncated && !item["status"].is_null() && item["status"] != "completed" {
                 return Err(INVALID_TURN);
             }
             match item["type"].as_str() {
-                Some("reasoning") => (),
+                Some("reasoning") => {
+                    if !streamed_summary {
+                        for block in item["summary"].as_array().into_iter().flatten() {
+                            if block["type"] == "summary_text"
+                                && let Some(value) = block["text"].as_str()
+                            {
+                                if !self.summary.is_empty() {
+                                    self.summary.push_str("\n\n");
+                                }
+                                self.summary.push_str(value);
+                            }
+                        }
+                    }
+                }
                 Some("message") if item["role"] == "assistant" => {
                     for part in item["content"].as_array().ok_or(INVALID_TURN)? {
                         let field = match part["type"].as_str() {
@@ -189,6 +232,7 @@ impl Decoder {
         {
             return Err(INVALID_TURN);
         }
+        self.emit_summary(key, step, feed, true)?;
         self.text = text;
         self.emit(key, step, feed, true)?;
         let usage = &response["usage"];
@@ -240,6 +284,34 @@ pub(super) async fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn summaries_are_public_only_and_do_not_duplicate_terminal_output() -> Result<()> {
+        let response = json!({"status":"completed","output":[
+          {"type":"reasoning","encrypted_content":"do-not-display","summary":[{"type":"summary_text","text":"Checking the result."}]},
+          {"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}
+        ]});
+        for stream in [false, true] {
+            let mut decoder = Decoder::default();
+            let feed = Feed::new();
+            if stream {
+                for packet in [
+                    json!({"type":"response.reasoning_text.delta","delta":"do-not-display"}),
+                    json!({"type":"response.reasoning_summary_text.delta","delta":"Checking "}),
+                    json!({"type":"response.reasoning_summary_text.delta","delta":"the result."}),
+                ] {
+                    decoder.push(format!("data: {packet}\n\n").as_bytes(), "", 1, &feed)?;
+                }
+            }
+            decoder.terminal = Some(response.clone());
+            assert_eq!(decoder.finish("", 1, &feed)?.content, "Done");
+            let output = feed.history();
+            assert_eq!(output.len(), 2);
+            assert_eq!(output[0]["kind"], "summary");
+            assert_eq!(output[0]["text"], "Checking the result.");
+            assert!(!json!(output).to_string().contains("do-not-display"));
+        }
+        Ok(())
+    }
     #[test]
     fn incomplete_stream_cannot_dispatch_a_completed_item() -> Result<()> {
         let feed = Feed::new();

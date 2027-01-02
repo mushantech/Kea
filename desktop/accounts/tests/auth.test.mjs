@@ -18,12 +18,12 @@ function identity(claims) {
   return jwt + '.' + sign('RSA-SHA256', Buffer.from(jwt), privateKey).toString('base64url')
 }
 function login({
-  known,
   previous,
   claims = {},
   granted = true,
   cancel = false,
   redirectKeys = false,
+  blocked = false,
 } = {}) {
   let auth, callback
   const controller = new AbortController(),
@@ -34,9 +34,15 @@ function login({
     auth = url.searchParams
     assert.equal(url.origin, issuer)
     assert.equal(url.pathname, '/api/accounts/authorize')
-    assert.equal(auth.get('ext_agent_host_id'), host)
-    assert.equal(auth.get('client_id'), known || previous?.client || 'dynamic_agent_client')
-    assert.equal(auth.get('agent_name_hint'), known || previous ? null : 'Kea')
+    assert.equal(auth.get('ext_agent_host_id'), 'urn:uuid:' + host)
+    assert.equal(
+      auth.get('client_id'),
+      (previous?.issue === 'registration' ? null : previous?.client) || 'dynamic_agent_client',
+    )
+    assert.equal(
+      auth.get('agent_name_hint'),
+      previous?.client && previous?.issue !== 'registration' ? null : 'Kea',
+    )
     assert.equal(auth.get('resource'), planApi)
     assert.equal(auth.get('code_challenge_method'), 'S256')
     assert.notEqual(auth.get('state'), auth.get('nonce'))
@@ -51,7 +57,8 @@ function login({
     assert.equal((await fetch(callback)).status, 400)
     callback.searchParams.set('state', auth.get('state'))
     callback.searchParams.set('code', randomUUID())
-    if (!known && !previous) callback.searchParams.set('client_id', client)
+    if (!previous?.client || previous?.issue === 'registration')
+      callback.searchParams.set('client_id', client)
     const answer = await fetch(callback)
     assert.equal(answer.status, 200)
     assert(!(await answer.text()).includes(callback.searchParams.get('code')))
@@ -63,6 +70,7 @@ function login({
     calls.push(url.pathname)
     switch (url.pathname) {
       case '/.well-known/openid-configuration':
+        if (blocked) return new Response('<html>Unavailable</html>', { status: 403 })
         return Response.json({
           issuer,
           jwks_uri: (redirectKeys ? 'https://example.invalid' : issuer) + '/keys',
@@ -116,7 +124,6 @@ function login({
         fetcher,
         signal: controller.signal,
         previous,
-        registered: known,
         port: 0,
       }),
     fetcher,
@@ -135,15 +142,24 @@ test('ChatGPT loopback checks state, PKCE, scopes and signed identity before rot
   assert.equal(second.refresh, 'fixture-rotated')
   await revokeChatGPT(second, signal, flow.fetcher)
   assert.equal(flow.calls.at(-1), '/revoke')
-  assert.equal((await login({ known: first.client }).run()).client, first.client)
+  assert.equal(
+    (await login({ previous: { ...first, issue: 'registration' } }).run()).client,
+    first.client,
+  )
   assert.equal((await login({ previous: first }).run()).subject, first.subject)
 })
 test('ChatGPT abort or missing consent never yields a connection', async () => {
   const cancelled = login({ cancel: true })
   await assert.rejects(cancelled.run(), /cancelled/)
   assert.deepEqual(cancelled.calls, [])
-  await assert.rejects(login({ granted: false }).run(), /Plan usage/)
+  const consent = await login({ granted: false }).run()
+  assert.equal(consent.issue, 'consent')
+  assert.equal(consent.client, client)
+  assert.equal(consent.subject, 'person')
+  assert(!consent.secret && !consent.refresh)
+  assert.equal((await login({ previous: consent }).run()).issue, null)
   await assert.rejects(login({ redirectKeys: true }).run(), /verified/)
+  await assert.rejects(login({ blocked: true }).run(), /403.*choose another channel/)
   for (const claims of [
     { nonce: 'other' },
     { aud: 'other' },
@@ -158,6 +174,28 @@ test('ChatGPT abort or missing consent never yields a connection', async () => {
   )
 })
 
+test('ChatGPT invalid grants require a new login, transient outages do not discard the account', async () => {
+  const account = await login().run()
+  for (const [code, issue] of [
+    ['invalid_grant', 'expired'],
+    ['invalid_client', 'registration'],
+  ]) {
+    await assert.rejects(
+      refreshChatGPT(account, new AbortController().signal, async () =>
+        Response.json({ error: code }, { status: 400 }),
+      ),
+      (e) => e.issue === issue,
+    )
+  }
+  await assert.rejects(
+    refreshChatGPT(
+      account,
+      new AbortController().signal,
+      async () => new Response('', { status: 503 }),
+    ),
+    (e) => !e.issue && /connection/.test(e.message),
+  )
+})
 test('Claude CLI uses only its temporary workspace and cleans up on login, refresh, logout and errors', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'kea-cli-'))
   t.after(() => rm(root, { recursive: true, force: true }))

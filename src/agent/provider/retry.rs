@@ -15,6 +15,18 @@ const QUOTA: Problem = Problem(
     StatusCode::TOO_MANY_REQUESTS,
     "Provider quota exhausted. Check billing or choose another channel.",
 );
+const PLAN_LIMIT: Problem = Problem(
+    StatusCode::TOO_MANY_REQUESTS,
+    "ChatGPT shared usage limit reached. Wait for the reset or open Manage ChatGPT usage in Settings. You can also select another channel.",
+);
+const PLAN_AUTH: Problem = Problem(
+    StatusCode::UNAUTHORIZED,
+    "ChatGPT plan access is unavailable. Check token sharing in ChatGPT and reconnect this account in Settings.",
+);
+const PLAN_MODEL: Problem = Problem(
+    StatusCode::BAD_REQUEST,
+    "This model is unavailable for ChatGPT sharing. Refresh models in Settings and choose another one.",
+);
 const LATER: Problem = Problem(
     StatusCode::TOO_MANY_REQUESTS,
     "The provider requested a longer pause. Wait before retrying or switch channels.",
@@ -110,6 +122,22 @@ pub(super) fn stream_error(packet: &Value) -> Problem {
     let fields = [err["code"].as_str(), err["type"].as_str()];
     let has = |keys: &[&str]| fields.iter().flatten().any(|field| keys.contains(field));
     if has(&[
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_credits_exhausted",
+    ]) {
+        PLAN_LIMIT
+    } else if has(&["subscription_sharing_model_not_eligible"]) {
+        PLAN_MODEL
+    } else if has(&[
+        "subscription_sharing_consent_required",
+        "subscription_sharing_not_eligible",
+        "subscription_sharing_not_enabled",
+        "subscription_sharing_agent_not_trusted",
+        "subscription_sharing_account_email_mismatch",
+        "subscription_sharing_agent_metadata_missing",
+    ]) {
+        PLAN_AUTH
+    } else if has(&[
         "insufficient_quota",
         "billing_error",
         "billing_hard_limit_reached",
@@ -144,19 +172,24 @@ pub(super) fn stream_error(packet: &Value) -> Problem {
         INVALID_TURN
     }
 }
-pub(super) async fn rate_limit(response: reqwest::Response) -> Problem {
+pub(super) async fn refusal(response: reqwest::Response, fallback: Problem) -> Problem {
     if let Ok(bytes) = super::limited(response, 64 * 1024).await
         && let Ok(error) = serde_json::from_slice::<Value>(&bytes)
     {
         let classified = stream_error(&error);
         if matches!(
             classified,
-            QUOTA | crate::error::CONFIG | crate::error::LARGE
+            QUOTA
+                | PLAN_LIMIT
+                | PLAN_AUTH
+                | PLAN_MODEL
+                | crate::error::CONFIG
+                | crate::error::LARGE
         ) {
             return classified;
         }
     }
-    RATE_LIMIT
+    fallback
 }
 
 impl Connection<'_> {
@@ -242,6 +275,20 @@ mod tests {
         assert_eq!(
             stream_error(&json!({"code":"unavailable","type":"overloaded_error"})),
             TEMPORARY
+        );
+        assert_eq!(
+            stream_error(
+                &json!({"error":{"code":"subscription_sharing_usage_limit_exceeded","type":"rate_limit_error"}})
+            ),
+            PLAN_LIMIT
+        );
+        assert_eq!(
+            stream_error(&json!({"code":"subscription_sharing_model_not_eligible"})),
+            PLAN_MODEL
+        );
+        assert_eq!(
+            stream_error(&json!({"type":"subscription_sharing_consent_required"})),
+            PLAN_AUTH
         );
         assert_eq!(status(StatusCode::FOUND), super::super::REJECTED);
     }

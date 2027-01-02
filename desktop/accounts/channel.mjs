@@ -83,6 +83,7 @@ export function modelLimits(channel) {
 }
 export function ready(channel) {
   return (
+    !channel?.issue &&
     validModel(channel?.model) &&
     channel.models.some((m) => m.id === channel.model) &&
     (!isMessages(channel.provider) || Boolean(modelLimits(channel).maxOutput))

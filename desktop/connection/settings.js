@@ -74,6 +74,7 @@ async function act(method, params = {}, done) {
     done?.()
   } catch (error) {
     $('activity').close()
+    if (method === 'oauth' || method === 'refresh' || method === 'start') await sync()
     errors(
       error.message
         .replace(/^.*?(?:ChannelError|Error): /g, '')
@@ -166,7 +167,7 @@ function renderCC() {
 }
 $('import').onclick = () =>
   act('import', { ids: [...marked] }, () => {
-    const need = state.channels.find((c) => !c.ready)
+    const need = state.channels.find((c) => !c.ready && !c.issue)
     if (need) configure(need.id)
   })
 function renderChannels() {
@@ -186,6 +187,20 @@ function renderChannels() {
     edit.append(icon('settings'))
     const account =
       c.source === 'chatgpt' ? 'ChatGPT plan · ' : c.source === 'claude' ? 'Claude Platform · ' : ''
+    if (c.issue) {
+      const consent = c.issue === 'consent'
+      const status = consent
+        ? 'Enable token sharing'
+        : c.issue === 'signedOut'
+          ? 'Signed out'
+          : 'Reconnect required'
+      row.append(description(c.label, account + status))
+      row.append(button(consent ? 'Reconnect' : 'Sign in', () => oauth(c.source, c.id)))
+      const forget = button('Forget', () => confirmRemove(c.id), 'quiet')
+      row.append(forget)
+      list.append(row)
+      continue
+    }
     row.append(description(c.label, account + (c.model || 'Model needed')))
     if (c.id === state.active && c.ready) row.append(make('span', 'Active', 'tag active'))
     else if (c.ready) row.append(button('Use', () => act('activate', { id: c.id })))
@@ -205,7 +220,7 @@ function renderChannels() {
 }
 function afterAdd(previous, id) {
   const added = id ? saved(id) : state.channels.find((c) => !previous.includes(c.id))
-  if (added && !added.ready) configure(added.id)
+  if (added && !added.ready && !added.issue) configure(added.id)
   else if (added) $('saved').scrollIntoView({ block: 'nearest' })
 }
 function oauth(source, id) {
@@ -340,12 +355,24 @@ $('configure-form').onsubmit = (e) => {
     () => $('configure').close(),
   )
 }
-$('remove').onclick = () => {
-  const c = saved(editing)
+$('remove').onclick = () => confirmRemove(editing)
+function confirmRemove(id) {
+  editing = id
+  const c = saved(id)
+  const disconnect = c.source === 'chatgpt' && !c.issue
+  $('remove-now').textContent = disconnect
+    ? 'Sign out'
+    : c.issue
+      ? 'Forget account'
+      : 'Remove channel'
   $('remove-text').textContent =
-    'Remove ' +
-    c.label +
-    ' from Kea? Your chats and original CC Switch settings will stay on this device.' +
+    (disconnect
+      ? 'Sign out of ' +
+        c.label +
+        '? Kea will keep the account registration for future sign-in. You can forget it any time.'
+      : 'Remove ' +
+        c.label +
+        ' from Kea? Your chats and original CC Switch settings will stay on this device.') +
     (state.started && c.id === state.active
       ? ' Removing the last active channel stops running work and closes chat.'
       : '')
@@ -355,7 +382,7 @@ $('remove').onclick = () => {
 $('remove-now').onclick = () =>
   act('remove', { id: editing }, () => {
     $('removal').close()
-    $('configure').close()
+    if ($('configure').open) $('configure').close()
   })
 for (const input of all('[name=guard]'))
   input.onchange = async () => {

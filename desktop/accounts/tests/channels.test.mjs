@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, readdir } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startAccounts } from '../index.mjs'
+import { ChatGPTReconnect } from '../chatgpt.mjs'
 import { localStore } from '../store.mjs'
 import { discoverCC, summarizeCC } from '../cc-switch.mjs'
 import { apiBase, validate, assessment, payload } from '../channel.mjs'
@@ -103,6 +104,96 @@ test('CC SQLite and custom directory are read-only, provider-specific and redact
   assert(!JSON.stringify(summarizeCC(result)).includes(key))
   assert((await readFile(path)).equals(prior))
   assert.deepEqual(await readdir(dbDir), ['cc-switch.db'])
+})
+test('ChatGPT registration is scoped by verified account. Missing consent and sign-out keep no tokens', async (t) => {
+  let login = 0,
+    probes = 0,
+    revokes = 0,
+    firstHost
+  const firstSecret = randomUUID()
+  const { accounts, root } = await app(t, {
+    loginChatGPT: async ({ previous, host }) => {
+      login++
+      firstHost ??= host
+      assert.equal(firstHost, host)
+      const second = login === 3
+      if ([1, 3].includes(login)) assert(!previous)
+      else assert.equal(previous.client, 'fixture-one')
+      return {
+        client: second ? 'fixture-two' : 'fixture-one',
+        subject: second ? 'other-user' : 'first-user',
+        provider: 'responses',
+        baseUrl: 'https://api.openai.com/v1',
+        ...(login === 1
+          ? { issue: 'consent' }
+          : { secret: second ? randomUUID() : firstSecret, refresh: randomUUID(), issue: null }),
+      }
+    },
+    probe: async () => {
+      probes++
+      return [{ id: 'model' }]
+    },
+    revokeChatGPT: async (c) => {
+      revokes++
+      assert.equal(c.secret, firstSecret)
+    },
+  })
+  const connect = (id) => accounts.invoke('oauth', { source: 'chatgpt', id })
+  const store = localStore(root, storeStub)
+  const pending = await connect()
+  const id = pending.channels[0].id
+  assert.equal(pending.channels[0].issue, 'consent')
+  assert.equal(pending.active, null)
+  assert(!pending.channels[0].ready)
+  assert(!JSON.stringify(pending).includes('first-user'))
+  await assert.rejects(accounts.invoke('activate', { id }), /Reconnect/)
+  assert.equal(probes, 0)
+  const active = await connect(id)
+  assert.equal(active.active, id)
+  assert(active.channels[0].ready)
+  assert(!JSON.stringify(active).includes(firstSecret))
+  const more = await connect()
+  assert.equal(more.channels.length, 2)
+  const offline = await accounts.invoke('remove', { id })
+  assert(!offline.active)
+  assert.equal(revokes, 1)
+  assert(!JSON.stringify(await store.load()).includes(firstSecret))
+  assert.equal(offline.channels.find((c) => c.id === id).issue, 'signedOut')
+  const again = await connect(id)
+  assert.equal(again.channels.length, 2)
+  assert.equal(again.active, id)
+  assert.equal(probes, 3)
+  await accounts.invoke('remove', { id })
+  await accounts.invoke('remove', { id })
+  assert.equal((await store.load()).channels.length, 1)
+  assert.equal(revokes, 2)
+})
+test('Only terminal authorization failures clear local credentials', async (t) => {
+  let terminal = false
+  const secret = randomUUID()
+  const { accounts, root } = await app(t, {
+    loginChatGPT: async () => ({
+      subject: 'fixture',
+      client: 'test-install',
+      provider: 'responses',
+      baseUrl: 'https://api.openai.com/v1',
+      secret,
+      refresh: randomUUID(),
+      expires: 1,
+    }),
+    probe: async () => [{ id: 'demo' }],
+    refreshChatGPT: async () => {
+      throw terminal ? new ChatGPTReconnect('expired') : new Error('temporary')
+    },
+  })
+  const { active: id } = await accounts.invoke('oauth', { source: 'chatgpt' })
+  await assert.rejects(accounts.invoke('start', { id }), /connect/i)
+  const store = localStore(root, storeStub)
+  assert.equal((await store.load()).channels[0].secret, secret)
+  terminal = true
+  await assert.rejects(accounts.invoke('start', { id }), /expired/)
+  assert(!(await store.load()).channels[0].secret)
+  assert.equal((await accounts.invoke('state')).channels[0].issue, 'expired')
 })
 test('An unavailable Windows roaming directory cannot block first launch or local CC Switch scanning', async (t) => {
   const home = await temp(t)

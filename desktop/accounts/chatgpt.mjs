@@ -8,6 +8,18 @@ const issuer = 'https://auth.openai.com'
 export const planApi = 'https://api.openai.com/v1'
 const scope = 'chatgpt.tokens.use.direct'
 const dynamic = 'dynamic_agent_client'
+export class ChatGPTReconnect extends ChannelError {
+  constructor(issue) {
+    super(
+      issue === 'consent'
+        ? 'ChatGPT sign-in succeeded. Enable token sharing for Kea in ChatGPT, then reconnect this account.'
+        : issue === 'registration'
+          ? 'ChatGPT no longer recognizes this device. Reconnect this account to register it again.'
+          : 'ChatGPT sign-in expired. Reconnect this account in Settings.',
+    )
+    this.issue = issue
+  }
+}
 const validClient = (value) =>
   typeof value === 'string' && /^[a-zA-Z0-9._:-]{1,256}$/.test(value) && value !== dynamic
 const denied = 'Could not contact ChatGPT. Check your connection and try again.'
@@ -31,6 +43,20 @@ async function request(fetcher, url, signal, params, empty = false) {
     signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
     ...(params ? { method: 'POST', body: new URLSearchParams(params) } : {}),
   })
+  if (!response.ok && [400, 401, 403].includes(response.status) && params?.grant_type) {
+    const data = await response.json().catch(() => null)
+    const code = data?.error?.code || data?.error
+    if (code === 'invalid_client') throw new ChatGPTReconnect('registration')
+    if (
+      params.grant_type === 'refresh_token' &&
+      ['invalid_grant', 'invalid_token', 'access_denied', 'token_expired'].includes(code)
+    )
+      throw new ChatGPTReconnect('expired')
+  }
+  if (response.status === 403 && !params)
+    throw new ChannelError(
+      'Access to ChatGPT’s public verification service was denied (403). Check your network and sign in again, or choose another channel.',
+    )
   requireValue(response.ok, response.status >= 500 ? denied : retry)
   if (empty) return
   const body = await response.text()
@@ -94,10 +120,8 @@ async function bind(port) {
 }
 function checkedToken(token, priorScopes) {
   const scopes = token.scope?.split(/\s+/) ?? priorScopes
-  requireValue(
-    scopes?.includes(scope) && scopes.includes('resource.invoke'),
-    'Plan usage was not granted. Sign in with ChatGPT and enable token sharing, or connect an API key.',
-  )
+  if (!scopes?.includes(scope) || !scopes.includes('resource.invoke'))
+    throw new ChatGPTReconnect('consent')
   requireValue(
     typeof token.access_token === 'string' &&
       token.access_token &&
@@ -121,12 +145,16 @@ export async function signInChatGPT({
   open,
   signal,
   previous,
-  registered,
   fetcher = fetch,
   port = 1455,
 }) {
   signal.throwIfAborted()
-  const known = previous?.client || registered
+  const known = previous?.issue === 'registration' ? null : previous?.client
+  requireValue(
+    typeof host === 'string' &&
+      /^(?:urn:uuid:)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(host),
+    retry,
+  )
   requireValue(!known || validClient(known), retry)
   const state = random(),
     nonce = random(),
@@ -148,7 +176,7 @@ export async function signInChatGPT({
     nonce,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
-    ext_agent_host_id: host,
+    ext_agent_host_id: host.startsWith('urn:uuid:') ? host : 'urn:uuid:' + host,
     ...(known ? { prompt: 'select_account' } : { agent_name_hint: 'Kea' }),
   })
   const result = Promise.withResolvers()
@@ -215,13 +243,19 @@ export async function signInChatGPT({
     redirect_uri: redirect,
     resource: planApi,
   })
-  const account = checkedToken(token)
   const claims = await identity(token.id_token, client, nonce, fetcher, signal)
   requireValue(
     !previous || previous.subject === claims.sub,
     'This is a different account. Add it as a new channel.',
   )
-  return { ...account, client, subject: claims.sub, provider: 'responses', baseUrl: planApi }
+  const identityOnly = { client, subject: claims.sub, provider: 'responses', baseUrl: planApi }
+  try {
+    return { ...identityOnly, ...checkedToken(token), issue: null }
+  } catch (error) {
+    if (error instanceof ChatGPTReconnect && error.issue === 'consent')
+      return { ...identityOnly, issue: error.issue }
+    throw error
+  }
 }
 export async function refreshChatGPT(account, signal, fetcher = fetch) {
   const token = await request(fetcher, issuer + '/api/accounts/oauth/token', signal, {
@@ -236,6 +270,7 @@ export async function refreshChatGPT(account, signal, fetcher = fetch) {
   }
 }
 export async function revokeChatGPT(account, signal, fetcher = fetch) {
+  if (!account.refresh) return
   const info = await metadata(fetcher, signal)
   await request(
     fetcher,

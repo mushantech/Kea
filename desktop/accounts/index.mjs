@@ -14,7 +14,7 @@ import {
   validModel,
   validate,
 } from './channel.mjs'
-import { signInChatGPT, refreshChatGPT, revokeChatGPT } from './chatgpt.mjs'
+import { ChatGPTReconnect, signInChatGPT, refreshChatGPT, revokeChatGPT } from './chatgpt.mjs'
 import { claude, cleanClaude } from './claude.mjs'
 
 const connectionError = 'Could not connect. Check the channel in Settings and try again.'
@@ -48,6 +48,7 @@ function view(c) {
     contextWindow,
     reports,
     baseUrl: c.baseUrl,
+    issue: c.issue,
     ready: ready(c),
     hasKey: Boolean(c.secret),
   }
@@ -107,6 +108,9 @@ export async function startAccounts(host) {
     paths.appData = app.getPath('appData')
   } catch {}
   const probe = host.probe ?? runProbe
+  const loginChatGPT = host.loginChatGPT ?? signInChatGPT
+  const refreshPlan = host.refreshChatGPT ?? refreshChatGPT
+  const revokePlan = host.revokeChatGPT ?? revokeChatGPT
   const readCC = () => discoverCC(paths)
   const idle = new Set()
   let detected = readCC()
@@ -121,6 +125,9 @@ export async function startAccounts(host) {
   try {
     await cleanClaude(userData)
     state = await store.load()
+    // The preview stored a global client ID in addition to each account.
+    // Only the verified account's own registration can be reused.
+    delete state.chatgptClient
   } catch (error) {
     locked = publicError(error)
     state = { channels: [], active: null, protection: 'failures' }
@@ -181,7 +188,6 @@ export async function startAccounts(host) {
         ...state,
         channels,
         active,
-        ...(c.source === 'chatgpt' ? { chatgptClient: c.client } : {}),
       },
       { apply: active === c.id, ...options },
     )
@@ -208,13 +214,38 @@ export async function startAccounts(host) {
     const first = models.find((item) => item.id === c.model) || models[0]
     return { ...c, models, model: first.id, discovery: 'listed' }
   }
+  // Retain the per-account registration through sign-out, without saving
+  // a token that has expired, been revoked or lacks plan consent.
+  async function rememberAccount(c, issue) {
+    const { id, label, client, subject, source, baseUrl, provider } = c
+    const identity = fresh({ id, label, client, subject, source, baseUrl, provider, issue })
+    const channels = state.channels.filter((item) => item.id !== id)
+    channels.push(identity)
+    const active = state.active === id ? null : state.active
+    if (url && state.active === id) {
+      await showSettings()
+      await host.closeChat?.()
+      await stopServer()
+      url = undefined
+    }
+    await commit({ ...state, channels, active, launched: Boolean(active && state.launched) })
+    if (issue !== 'signedOut') info(new ChatGPTReconnect(issue).message)
+    notify({ kind: 'changed' })
+  }
   async function renew(c, signal) {
+    requireValue(!c.issue, 'Reconnect this account in Settings before using it.')
     const margin = c.source === 'claude' ? 110000 : 300000
     if (!c.expires || c.expires > Date.now() + margin) return c
-    const updated =
-      c.source === 'claude'
-        ? await claude({ userData, resourcesPath, signal, action: 'refresh', account: c })
-        : await refreshChatGPT(c, signal)
+    let updated
+    try {
+      updated =
+        c.source === 'claude'
+          ? await claude({ userData, resourcesPath, signal, action: 'refresh', account: c })
+          : await refreshPlan(c, signal)
+    } catch (error) {
+      if (error instanceof ChatGPTReconnect) await rememberAccount(c, error.issue)
+      throw error
+    }
     // Persist a rotated token immediately. A later discovery or UI timeout
     // must never roll back a successfully renewed provider refresh token.
     await put(updated, { rotated: true })
@@ -373,35 +404,44 @@ export async function startAccounts(host) {
         )
         const isChatGPT = p.source === 'chatgpt'
         if (isChatGPT && !state.hostSaved) await commit({ ...state, hostSaved: true })
-        const account = isChatGPT
-          ? await signInChatGPT({
-              host: state.host,
-              registered: state.chatgptClient,
-              open: (url) => shell.openExternal(url),
-              signal,
-              previous: old,
-            })
-          : await claude({ userData, resourcesPath, signal, action: 'login' })
-        if (isChatGPT && !old) {
-          const existing = state.channels.find(
-            (c) => c.source === 'chatgpt' && c.subject === account.subject,
+        let account
+        try {
+          account = isChatGPT
+            ? await loginChatGPT({
+                host: state.host,
+                open: (url) => shell.openExternal(url),
+                signal,
+                previous: old,
+              })
+            : await claude({ userData, resourcesPath, signal, action: 'login' })
+        } catch (error) {
+          if (
+            isChatGPT &&
+            old &&
+            error instanceof ChatGPTReconnect &&
+            error.issue === 'registration'
           )
-          if (existing) {
-            await put({ ...existing, ...account }, { rotated: true })
-            info('Updated the existing ChatGPT connection.')
-            break
-          }
+            await rememberAccount(old, error.issue)
+          throw error
         }
+        const previous =
+          old ||
+          (isChatGPT &&
+            state.channels.find((c) => c.source === 'chatgpt' && c.subject === account.subject))
         const label = isChatGPT ? 'ChatGPT' : 'Claude Platform'
         const count = state.channels.filter((c) => c.source === p.source).length
-        const c = old
-          ? { ...old, ...account, reports: [] }
+        const c = previous
+          ? { ...previous, ...account, reports: [] }
           : fresh({
               ...account,
               source: p.source,
               label: count ? label + ' ' + (count + 1) : label,
             })
-        await put(await discover(c, signal), { rotated: Boolean(old) })
+        if (isChatGPT && account.issue) {
+          await rememberAccount(c, account.issue)
+          break
+        }
+        await put(await discover(c, signal), { rotated: Boolean(previous) })
         break
       }
       case 'refresh':
@@ -426,6 +466,7 @@ export async function startAccounts(host) {
       }
       case 'remove': {
         const c = channel(p.id)
+        const disconnect = c.source === 'chatgpt' && !c.issue
         const channels = state.channels.filter((item) => item.id !== c.id)
         const active = state.active === c.id ? channels.find(ready)?.id || null : state.active
         if (url && state.active === c.id) {
@@ -436,10 +477,12 @@ export async function startAccounts(host) {
           await stopServer()
           url = undefined
         }
-        await commit({ ...state, channels, active, launched: Boolean(active && state.launched) })
+        if (disconnect) await rememberAccount(c, 'signedOut')
+        else
+          await commit({ ...state, channels, active, launched: Boolean(active && state.launched) })
         try {
           const revocation = AbortSignal.any([signal, AbortSignal.timeout(15000)])
-          if (c.source === 'chatgpt') await revokeChatGPT(c, revocation)
+          if (disconnect) await revokePlan(c, revocation)
           if (c.source === 'claude')
             await claude({
               userData,

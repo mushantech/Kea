@@ -31,18 +31,29 @@ fn first_limit(fields: &[&Value]) -> Option<u32> {
 }
 
 fn parse(page: &Value, key: &str, seen: &mut HashSet<String>, out: &mut Vec<Model>) -> Result<()> {
+    let catalog = page["models"].is_array() && !page["data"].is_array();
     let rows = page["data"]
         .as_array()
         .or_else(|| page["models"].as_array())
         .or_else(|| page.as_array())
         .ok_or(NETWORK)?;
     for row in rows {
-        if row["supported_in_api"] == false || row["visibility"] == "hide" {
+        if row["supported_in_api"] == false
+            || matches!(
+                row["visibility"].as_str(),
+                Some("hide" | "hidden" | "disabled")
+            )
+        {
             continue;
         }
-        let Some(id) = row["id"]
+        let (primary, fallback) = if catalog {
+            ("slug", "id")
+        } else {
+            ("id", "slug")
+        };
+        let Some(id) = row[primary]
             .as_str()
-            .or_else(|| row["slug"].as_str())
+            .or_else(|| row[fallback].as_str())
             .or_else(|| row["name"].as_str())
             .or_else(|| row.as_str())
         else {
@@ -184,10 +195,10 @@ mod tests {
         let mut list = vec![];
         parse(
             &json!({"models":[
-                {"slug":"demo","display_name":"Demo model","supported_reasoning_levels":[{"effort":"high"},"medium","high","other"]},
+                {"slug":"demo","id":"opaque-id","display_name":"Demo model","supported_reasoning_levels":[{"effort":"high"},"medium","high","other"]},
                 {"id":"native","max_input_tokens":200000,"max_tokens":64000,"display_name":"my-private-value"},
                 {"id":"unavailable","supported_in_api":false},
-                {"id":"hidden","visibility":"hide"}
+                {"id":"hidden","visibility":"hide"}, {"slug":"private-model","visibility":"hidden"}
             ]}),
             "private",
             &mut HashSet::new(),
