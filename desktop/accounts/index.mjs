@@ -100,7 +100,12 @@ export async function startAccounts(host) {
     notify,
   } = host
   const store = localStore(userData, safeStorage)
-  const paths = { home: host.home ?? homedir(), appData: app.getPath('appData') }
+  const paths = { home: host.home ?? homedir() }
+  // The roaming shell folder can be unavailable on a new Windows profile.
+  // Its optional CC Switch override must not block startup or manual login.
+  try {
+    paths.appData = app.getPath('appData')
+  } catch {}
   const probe = host.probe ?? runProbe
   const readCC = () => discoverCC(paths)
   const idle = new Set()

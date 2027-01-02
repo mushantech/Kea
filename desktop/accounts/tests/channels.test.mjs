@@ -104,6 +104,44 @@ test('CC SQLite and custom directory are read-only, provider-specific and redact
   assert((await readFile(path)).equals(prior))
   assert.deepEqual(await readdir(dbDir), ['cc-switch.db'])
 })
+test('An unavailable Windows roaming directory cannot block first launch or local CC Switch scanning', async (t) => {
+  const home = await temp(t)
+  const cc = join(home, '.cc-switch')
+  await mkdir(cc)
+  await writeFile(
+    join(cc, 'config.json'),
+    JSON.stringify({
+      apps: {
+        opencode: {
+          providers: {
+            test: {
+              name: 'Synthetic local provider',
+              settingsConfig: {
+                options: { baseURL: 'http://127.0.0.1:8765/v1', apiKey: 'local-test' },
+              },
+            },
+          },
+        },
+      },
+    }),
+  )
+  let shown = 0
+  const { accounts } = await app(t, {
+    app: {
+      getVersion: () => 'test',
+      getPath: () => {
+        throw Error('Roaming unavailable')
+      },
+    },
+    home,
+    showSettings: () => {
+      shown++
+    },
+  })
+  await accounts.ready()
+  assert.equal(shown, 1)
+  assert.equal((await accounts.invoke('state')).cc.items.length, 1)
+})
 test('Remote endpoints require HTTPS, local endpoints can omit keys', () => {
   const c = channel()
   assert.equal(apiBase('http://127.0.0.1:4444/', c.provider), 'http://127.0.0.1:4444')
@@ -212,6 +250,14 @@ test('Learning evidence is confined to the exact model and effort', () => {
   assert.equal(values.length, 2)
   assert.equal(values[0].risk, true)
   assert.equal(values[1].passed, false)
+  assert.equal(assessment([{ ...result, status: 'inconclusive' }, result])[0].passed, false)
+  assert.equal(
+    assessment([
+      { ...result, status: 'failed' },
+      { ...result, status: 'review' },
+    ])[0].risk,
+    true,
+  )
   const data = payload(
     { ...channel(), id: 'demo', model: 'demo', models: [{ id: 'demo' }], reports },
     'tested',

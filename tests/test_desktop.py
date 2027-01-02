@@ -6,6 +6,7 @@ import re
 import secrets
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -139,6 +140,40 @@ class Desktop(unittest.TestCase):
         self.assertEqual(self.snapshot()["contextWindow"], 96000)
         self.assertEqual(self.snapshot()["effort"], "auto")
         self.assertFalse(self.seen)
+
+    def test_learning_guard_uses_latest_check_during_a_turn(self):
+        arrived = threading.Event()
+        release = threading.Event()
+        def candidate():
+            arrived.set()
+            release.wait(10)
+            return tool(call("harness", {"action":"evolve", "message":"Try the candidate"}))
+        self.replies.extend([candidate, text("Kept the earlier method.")])
+        self.send("Try improving the method.")
+        try:
+            self.assertTrue(arrived.wait(6))
+            guarded = {**self.cfg, "protection": "failures",
+                       "reports": [dict(model="fixture", effort="auto", risk=True, passed=False)]}
+            self.assertEqual(self.control(guarded)["kind"], "updated")
+            self.assertTrue(self.snapshot()["harnessGuarded"])
+        finally:
+            release.set()
+        entry = self.wait()
+        self.assertEqual(entry["status"], "answered")
+        self.assertEqual(len(self.seen), 2)
+        self.assertIn("activation is paused", self.seen[-1]["messages"][-1]["content"])
+        self.assertIn("Kept the earlier method.", entry["answer"])
+
+    def test_quota_does_not_retry_even_when_provider_returns_a_rate_limit(self):
+        self.replies.extend([(429, {"error":{"code":"rate_limit_exceeded","type":"usage_limit_reached"}}),
+                             text("Separate request.")])
+        self.send()
+        entry = self.wait()
+        self.assertEqual(entry["status"], "failed")
+        self.assertFalse(any(e["kind"] == "retry" for e in entry["events"]))
+        self.assertEqual(len(self.seen), 1)
+        self.send("New task")
+        self.assertEqual(self.wait()["answer"], "Separate request.")
 
     def test_approval_sees_only_one_action_and_fails_closed(self):
         self.action("access", access="approve")

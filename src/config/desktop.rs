@@ -157,9 +157,24 @@ impl Config {
         Ok(active.as_ref().is_some_and(|cfg| matches!(&cfg.credential,Credential::Desktop(k) if !k.is_empty() && value.contains(k.as_str()))))
     }
     pub(crate) fn guarded(&self, effort: crate::agent::Effort) -> bool {
-        self.desktop
-            .as_ref()
-            .is_some_and(|m| m.guarded(&self.model, json!(effort).as_str().unwrap_or("auto")))
+        let Some(original) = &self.desktop else {
+            return false;
+        };
+        // Diagnostics can finish while the model is composing an evolution.
+        // Recheck the original model and effort with the latest trusted policy.
+        let Ok(active) = ACTIVE.read() else {
+            return true;
+        };
+        let Some(cfg) = active.as_ref() else {
+            return true;
+        };
+        let Some(meta) = &cfg.desktop else {
+            return true;
+        };
+        cfg.binding != self.binding
+            || meta.channel != original.channel
+            || meta.model(&self.model).is_err()
+            || meta.guarded(&self.model, json!(effort).as_str().unwrap_or("auto"))
     }
 }
 /// Carry over an effort selection only if the new channel supports it.

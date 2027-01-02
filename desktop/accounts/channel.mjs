@@ -90,12 +90,18 @@ export function ready(channel) {
 }
 export function assessment(reports) {
   const status = new Map()
+  const measured = new Set()
   for (const report of reports) {
     const { model, effort, mode } = report
     const key = JSON.stringify([model, effort])
     if (!status.has(key)) status.set(key, { model, effort, passed: false, risk: false })
     const current = status.get(key)
-    if (mode === 'reasoning') current.passed = report.status === 'pass'
+    // Newest first. An inconclusive retest cannot become a fresh pass by
+    // inheriting an older result. Keep earlier unresolved risk evidence.
+    if (mode === 'reasoning' && !measured.has(key)) {
+      measured.add(key)
+      current.passed = report.status === 'pass'
+    }
     if (
       (mode === 'reasoning' && report.status === 'review') ||
       (mode === 'fingerprint' && report.match === 'different')

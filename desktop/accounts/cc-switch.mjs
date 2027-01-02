@@ -15,6 +15,7 @@ function readJson(path) {
 }
 function locate(home, appData) {
   const defaultPath = join(home, '.cc-switch')
+  if (!appData || !isAbsolute(appData)) return defaultPath
   try {
     const config = readJson(join(appData, 'com.ccswitch.desktop', 'app_paths.json'))
     const override = config.app_config_dir_override?.replace(/^~[\\/]/, home + '/')

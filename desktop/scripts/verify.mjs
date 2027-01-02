@@ -139,6 +139,12 @@ async function packaged(exe) {
 
 async function launch(exe) {
   const environment = { ...process.env, HOME: home, USERPROFILE: home, KEA_HOME: data }
+  if (windows) {
+    environment.APPDATA = join(home, 'AppData', 'Roaming')
+    environment.LOCALAPPDATA = join(home, 'AppData', 'Local')
+    for (const path of [environment.APPDATA, environment.LOCALAPPDATA])
+      await mkdir(path, { recursive: true })
+  }
   // Hosted Windows runners have no GPU. Collect only known diagnostic codes
   // from this isolated test process, never application output or provider data.
   const diagnostics = new Set()
@@ -278,33 +284,6 @@ async function launch(exe) {
       },
     }
   } catch (error) {
-    if (windows && child.exitCode === null) {
-      try {
-        // Read only the application error category, never the dialog text.
-        const code = [
-          'Add-Type -AssemblyName UIAutomationClient',
-          '$automation = [System.Windows.Automation.AutomationElement]',
-          '$condition = [System.Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty,' +
-            child.pid +
-            ')',
-          '$roots = $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)',
-          'foreach ($window in $roots) {',
-          '  Write-Output $window.Current.ClassName',
-          '  foreach ($item in $window.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)) {',
-          '    [regex]::Matches($item.Current.Name,"ERR_[A-Z0-9_]+|\\w+Error|[a-zA-Z0-9_-]+\\.mjs:\\d+:\\d+|Kea could not open|unhandled exception|Javascript error") | ForEach-Object { Write-Output $_.Value }',
-          '  }',
-          '}',
-        ].join('\n')
-        console.log(
-          'Isolated window status',
-          execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', code], {
-            encoding: 'utf8',
-            timeout: 8000,
-            stdio: 'pipe',
-          }).slice(0, 480),
-        )
-      } catch {}
-    }
     console.log('App diagnostics', [...diagnostics].slice(0, 40))
     await cleanup()
     throw error
