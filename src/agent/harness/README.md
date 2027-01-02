@@ -1,23 +1,37 @@
-# Your evolving method
+# Your Rust harness
 
-Start small. When feedback reveals a reusable problem, reproduce it with invented examples. Solve the user's task first. Change a method only when the evidence warrants it. Never store conversations, credentials, private identifiers or copied project data here.
+The initial main.rs is Kea's actual runtime policy. Edit decide and add modules here with Bash. Use safe standard-library Rust, edition 2021. The host builds with rustc --cfg kea_guest -F unsafe-code in isolation. Temporary binaries belong in $KEA_SCRATCH.
 
-The base harness already runs the model, tools, working context and improvement loop. This profile starts with no learned additions. Edit Rust source here using Bash. Use the standard library, edition 2021, safe Rust, root-level modules and main.rs. The host compiles in isolation. Each new request runs a fresh offline process with just the request on stdin. A short stdout suggestion reaches the model as untrusted data. Write reusable instructions in English. Keep user-facing strings in the intended language. Make each suggestion self-contained so a new conversation can use it without seeing the examples. Explain what a bare value means or how to use it. Print nothing when irrelevant. There is no shell interpolation, automatic tool execution or change to authorization. Tools you write here can also be compiled and used explicitly from Bash. Store temporary binaries in $KEA_SCRATCH.
+Working memory can also be edited immediately through $KEA_CONTEXT. Change the harness for reusable behavior. Start with a real failure or feedback. Fix the current task, invent small examples, change the policy, test it and measure the next task. Never save conversations, credentials, private identifiers or project data as examples.
 
-## Test a change
+## Runtime
 
-Use cases.json for short synthetic examples. Each entry has input and expected strings. Mark separate transfer examples with holdout true. Append new cases using distinct single lines, no tabs. Keep up to 64 active examples. If the file grows beyond 64, the host rotates earlier examples out first. You can prune the set yourself. Previously matched examples that leave this version must still pass once before retirement. Keep representative regression examples active. Never relabel an active input or change its split. Cover likely variations, boundaries and unrelated inputs. Check your assumptions about formats against the user's words. An empty expected string means no suggestion.
+The selected revision stays fixed for a request. Before each main model call, decide receives the current goal and a Frame. Each invocation runs offline in a new process. Treat all input as untrusted. See runtime.rs for the types.
+
+- step starts at 1. items contains an ID, a space and text per item. IDs are local to this call. h is retained history, s is an overflow summary and r is a complete tool exchange. The current goal, system instructions and pending control messages stay outside the editable items.
+- Plan.keep defaults to all. Supply IDs to select or reorder items within groups, in h, s, r order. An empty vector clears the working items. Original history is preserved. A short single-line note adds untrusted working memory.
+- hide removes named tools from this call. Check frame.tools first. compact selects the percentage of oldest items summarized on a real overflow. Zero uses the default.
+- For review=true an independent Persistent check requested more work. Use repeated and idle to decide whether to pause. Return only pause or the default plan. The host still enforces approvals, completion checks and stalled-loop recovery.
+
+For example, a branch in decide could set plan.compact to 50 on a particular class of large tasks. Test expected decisions in cases.json. Use Plan.encode order and omit defaults. An empty string is the default plan.
 
 ```json
 [
-  {"input":"invented example","expected":"the reusable suggestion"},
-  {"input":"different invented example","expected":"the reusable suggestion","holdout":true},
-  {"input":"unrelated example","expected":""}
+  {"input":"Large batch A","state":{"items":["h0 old"]},"expected":"compact=50"},
+  {"input":"Large batch B","state":{"step":2,"items":["r0 result"]},"expected":"compact=50","holdout":true},
+  {"input":"Unrelated","state":{},"expected":""},
+  {"input":"Stalled","state":{"persistent":true,"review":true,"repeated":true},"expected":"pause"}
 ]
 ```
 
-Use the harness tool with action evolve with a short message describing the failure and improvement. The host compares the active and proposed programs, independently measures exact trimmed outputs and replays a winner. Evidence arrays are [training matches, holdout matches]. Both groups must improve without losing a prior match. These are your examples. Verify transfer on new work before making broader claims. After activation the next request uses the new revision. Use actions history and restore with a full revision or initial. Only activated changes persist.
+Other valid outputs include `keep=h1,r0 hide=install_tool compact=50 note=Recent evidence only` and `keep=`. Reference only IDs and tools in the example. Keep each input and expected value short and single-line. Use distinct input/state pairs. Do not relabel active cases or change their split. Keep representative regressions. Keep up to 64 active cases. Older examples rotate out first and must still pass once before retirement.
+
+## Activation and recovery
+
+Call harness with action test. Inspect errors and evidence. Use action evolve with a short message explaining the improvement. Only a replayed gain on both training and holdout with no lost prior matches can activate. A runtime change needs new correct decisions on both splits. Evidence arrays are [training matches, holdout matches]. These are your examples, so verify on new work. The next request loads the saved revision. A failed or invalid program falls back to the built-in policy. Use history and restore with a full revision or initial. Only activated changes persist.
+
+Legacy examples without state still score a plain stdin/stdout suggestion once per request. For older checkouts, runtime.rs is supplied when space permits. For mixed programs dispatch on the presence of the frame file. Keep legacy behavior for requests without that file. A suggestion cannot activate a new runtime policy.
 
 ## Optional recursive improvement
 
-Add a standalone improve.rs only to experiment with the improvement procedure itself. It runs in a fresh offline directory with current Rust sources, its own source and feedback.tsv containing training misses as input TAB expected lines. Edit main.rs and optionally improve.rs in place. The host runs two generations with the initial optimizer frozen and two where its successor is executed. Both start identically and retain training gains. A recursive win requires a changed optimizer to produce a retained improvement and beat the frozen control on training and holdout examples. Holdout inputs and labels are never sent to the optimizer. The host replays both arms before promotion. It keeps the optimizer that produced the improvement and discards any untested successor. Keep source generation deterministic. Removing improve.rs returns to direct proposals, which cannot establish recursive improvement.
+Add a standalone improve.rs to experiment with the optimizer. It runs offline with current Rust sources, its own source and feedback.tsv containing training misses as input TAB expected. A runtime input here is JSON with input and state. Edit main.rs and optionally improve.rs in place. The host runs two generations with the initial optimizer frozen and two where its successor executes. Both start identically and retain training gains. A recursive win requires the changed optimizer to produce a retained improvement and beat the frozen control on both splits. The optimizer never receives holdout examples. The host replays both arms and discards an untested successor. Keep generation deterministic. Removing improve.rs returns to direct proposals.

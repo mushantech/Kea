@@ -82,7 +82,7 @@ enum Command {
     Context,
     /// Verify local tools without contacting your model.
     Doctor,
-    /// Inspect, test, evolve or revert the local Rust method.
+    /// Inspect, test, evolve or revert the local Rust harness policy.
     Harness {
         #[command(subcommand)]
         action: Method,
@@ -91,11 +91,11 @@ enum Command {
 #[derive(Subcommand)]
 enum Method {
     History,
-    /// Write a copy of the active method to a new directory.
+    /// Write a copy of the active policy to a new directory.
     Export {
         directory: PathBuf,
     },
-    /// Run the comparison without changing the active method.
+    /// Run the comparison without changing the active policy.
     Test {
         directory: PathBuf,
     },

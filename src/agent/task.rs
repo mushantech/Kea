@@ -77,14 +77,17 @@ impl Task<'_> {
         let mut previous_check = None;
         let mut idle_checks = 0;
         let mut checkout = Checkout::open(self.profile)?;
-        ctx.advice = checkout.prepare(&self.ws, goal, feed)?;
+        let mut runtime = checkout.prepare(&self.ws, goal, feed)?;
+        ctx.advice = runtime.advice.take();
+        let available = self.connection.available_tools();
         let mut seen = BTreeSet::new();
         let mut prefix = String::new();
         let mut tokens = Some(0u64);
         let mut step = 0u32;
         loop {
             step = step.checked_add(1).ok_or(INVALID)?;
-            let next = self.connection.next(&mut ctx, step, feed).await;
+            let hidden = runtime.prepare(goal, step, persistent, &mut ctx, &available, feed);
+            let next = self.connection.next(&mut ctx, step, feed, &hidden).await;
             if matches!(&next,Err(e) if *e==LARGE) {
                 ctx.reduce()?;
                 feed.emit(json!({"kind":"compact","turn":step,"bytes":ctx.bytes}));
@@ -119,6 +122,13 @@ impl Task<'_> {
                 feed.emit(json!({"kind":"truncated","turn":step,"draft":draft,"saved":saved}));
                 continue;
             }
+            if response
+                .calls
+                .iter()
+                .any(|c| hidden.iter().any(|name| c.name() == name))
+            {
+                return Err(INVALID);
+            }
             let actions = response.validate(&mut seen, self.connection.caps)?;
             if actions.is_empty() {
                 prefix.push_str(&response.content);
@@ -129,11 +139,17 @@ impl Task<'_> {
                     let state =
                         crate::storage::hash(json!([prefix, evidence]).to_string().as_bytes());
                     if verdict.decision == "continue"
-                        && (previous_check.as_ref() == Some(&state) || idle_checks >= 2)
+                        && runtime.pause(
+                            goal,
+                            step,
+                            previous_check.as_ref() == Some(&state),
+                            idle_checks,
+                            feed,
+                        )
                     {
                         verdict = control::Verdict::new(
                             "blocked",
-                            "No new evidence since the last check. Inspect progress and resume with more information.",
+                            "The runtime paused the continuation. Check progress and resume if needed.",
                         );
                     }
                     feed.emit(json!({"kind":"checkpoint","turn":step,"decision":verdict.decision,"reason":verdict.reason}));

@@ -182,7 +182,7 @@ impl Turn {
 fn tools(caps: Capabilities) -> Value {
     let mut list = vec![
         json!({"type":"function","function":{"name":"bash","description":"Run a Bash script in the selected project. Files persist, shell state does not. Check exitCode, stdout and stderr.","parameters":{"type":"object","additionalProperties":false,"required":["script"],"properties":{"script":{"type":"string"},"model":{"type":"boolean","description":"For trusted scripts only. Enable kea-model for this command. Pipe a prompt on stdin for a separate text reply on stdout. No inherited context, tools or keys. Each request uses provider credits."}}}}}),
-        json!({"type":"function","function":{"name":"harness","description":"Inspect history, test, evolve with a short message or restore a full revision or initial. Read $KEA_HARNESS/README.md first.","parameters":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["history","test","evolve","restore"]},"message":{"type":"string"},"revision":{"type":"string"}}}}}),
+        json!({"type":"function","function":{"name":"harness","description":"Inspect, test, evolve or restore the Rust runtime policy. Read $KEA_HARNESS/README.md before editing. Use a short evolution message or a full revision or initial to restore.","parameters":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["history","test","evolve","restore"]},"message":{"type":"string"},"revision":{"type":"string"}}}}}),
     ];
     list.push(tool::definition());
     if caps.desktop {
@@ -342,7 +342,21 @@ impl<'a> Connection<'a> {
         }
         Ok(turn)
     }
-    pub async fn next(&self, ctx: &mut Context, step: u32, feed: &Feed<'_>) -> Result<Turn> {
+    pub fn available_tools(&self) -> Vec<String> {
+        tools(self.caps)
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["function"]["name"].as_str().map(String::from))
+            .collect()
+    }
+    pub async fn next(
+        &self,
+        ctx: &mut Context,
+        step: u32,
+        feed: &Feed<'_>,
+        hidden: &[String],
+    ) -> Result<Turn> {
         let config = self.config;
         let mut body = self.options();
         // Opt in only on the first-party Responses endpoint, where the
@@ -353,7 +367,13 @@ impl<'a> Connection<'a> {
         {
             body["reasoning"]["summary"] = json!("auto");
         }
-        body["tools"] = tools(self.caps);
+        let mut available = tools(self.caps);
+        if let Some(list) = available.as_array_mut() {
+            list.retain(|tool| !hidden.iter().any(|name| tool["function"]["name"] == *name));
+            if !list.is_empty() {
+                body["tools"] = available;
+            }
+        }
         let before = ctx.compactions;
         let raw = ctx.prepare(body, |b| match config.provider {
             Provider::Chat => Ok(b.to_string()),

@@ -71,7 +71,7 @@ impl History {
             }
         }
         Ok(
-            json!({"revision":revision,"history":items,"reason":method.reason,"evidence":method.evidence}),
+            json!({"policy":if method.uses_runtime() {"custom"} else {"builtin"},"revision":revision,"history":items,"reason":method.reason,"evidence":method.evidence}),
         )
     }
     pub fn save(&self, base: &str, method: &Method, reason: &str) -> Result<String> {

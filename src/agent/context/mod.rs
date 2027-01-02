@@ -74,6 +74,7 @@ pub(super) struct Context {
     goal: String,
     blocks: Blocks,
     undo: Option<(Blocks, usize)>,
+    compact_percent: u8,
     pub compactions: u32,
     pub edits: u32,
     pub bytes: usize,
@@ -90,6 +91,7 @@ impl Context {
                 ..Default::default()
             },
             undo: None,
+            compact_percent: super::harness::BASE_COMPACTION,
             compactions: 0,
             edits: 0,
             bytes: 0,
@@ -192,7 +194,7 @@ impl Context {
         if len == 0 {
             return Err(LARGE);
         }
-        for _ in 0..len.div_ceil(4) {
+        for _ in 0..(len * usize::from(self.compact_percent)).div_ceil(100) {
             let brief = if let Some(item) = self.blocks.history.pop_front() {
                 excerpt(&item.plain(), 480)
             } else if let Some(round) = self.blocks.rounds.pop_front() {

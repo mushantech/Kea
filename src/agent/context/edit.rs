@@ -73,6 +73,9 @@ fn text(round: &[Value]) -> String {
 
 impl Blocks {
     fn view(&self) -> View {
+        self.transcript(true)
+    }
+    fn transcript(&self, pending: bool) -> View {
         let mut items = Vec::new();
         for (i, entry) in self.history.iter().enumerate() {
             items.push(Item {
@@ -91,7 +94,7 @@ impl Blocks {
         for (i, entry) in self
             .rounds
             .iter()
-            .take(self.rounds.len().saturating_sub(1))
+            .take(self.rounds.len().saturating_sub(usize::from(pending)))
             .enumerate()
         {
             items.push(Item {
@@ -101,7 +104,7 @@ impl Blocks {
         }
         View { items }
     }
-    fn edited(&self, before: &View, next: Vec<Item>) -> Result<Self> {
+    fn edited(&self, before: &View, next: Vec<Item>, pending: bool) -> Result<Self> {
         let mut seen = BTreeSet::new();
         let mut notes = 0;
         let mut result = Self::default();
@@ -137,14 +140,85 @@ impl Blocks {
                 result.history.push_back(Memory::Note { text: item.text });
             }
         }
-        result
-            .rounds
-            .push_back(self.rounds.back().ok_or(INVALID)?.clone());
+        if pending {
+            result
+                .rounds
+                .push_back(self.rounds.back().ok_or(INVALID)?.clone());
+        }
         Ok(result)
     }
 }
 
 impl Context {
+    // Protect the latest resumption, continuation or truncated-call warning
+    // until the model has seen it. Completed tool exchanges are atomic.
+    fn control_pending(&self) -> bool {
+        self.blocks
+            .rounds
+            .back()
+            .is_some_and(|round| !round.iter().any(|m| m["role"] == "tool"))
+    }
+    pub(in crate::agent) fn runtime_items(&self) -> Vec<String> {
+        self.blocks
+            .transcript(self.control_pending())
+            .items
+            .into_iter()
+            .map(|item| format!("{} {}", item.id.unwrap_or_default(), item.text))
+            .collect()
+    }
+
+    pub(in crate::agent) fn apply_policy(
+        &mut self,
+        keep: Option<&[String]>,
+        note: &str,
+        compact: u8,
+    ) -> Result<bool> {
+        self.compact_percent = super::super::harness::BASE_COMPACTION;
+        ensure(compact <= 100)?;
+        if keep.is_none() && note.is_empty() {
+            if compact > 0 {
+                self.compact_percent = compact;
+            }
+            return Ok(false);
+        }
+        let previous = self.blocks.transcript(self.control_pending());
+        let mut items = Vec::new();
+        if let Some(ids) = keep {
+            for id in ids {
+                let item = previous
+                    .items
+                    .iter()
+                    .find(|it| it.id.as_ref() == Some(id))
+                    .ok_or(INVALID)?;
+                items.push(Item {
+                    id: item.id.clone(),
+                    text: item.text.clone(),
+                });
+            }
+        } else {
+            items = self.blocks.transcript(self.control_pending()).items;
+        }
+        if !note.is_empty() {
+            items.push(Item {
+                id: None,
+                text: note.to_owned(),
+            });
+        }
+        let changed = items != previous.items;
+        if changed {
+            let next = self
+                .blocks
+                .edited(&previous, items, self.control_pending())?;
+            let saved = next.rounds.len();
+            self.undo = Some((std::mem::replace(&mut self.blocks, next), saved));
+            self.edits += 1;
+        }
+        if compact > 0 {
+            self.compact_percent = compact;
+        }
+        Ok(changed)
+    }
+
     pub(in crate::agent) fn editable_items(&self) -> Value {
         json!({"mode":"editable","items":self.blocks.view().items})
     }
@@ -191,7 +265,7 @@ impl Context {
         if items == pending.view.items {
             return Ok("unchanged");
         }
-        let next = self.blocks.edited(&pending.view, items)?;
+        let next = self.blocks.edited(&pending.view, items, true)?;
         let count = next.rounds.len();
         self.undo = Some((std::mem::replace(&mut self.blocks, next), count));
         self.edits += 1;
@@ -263,6 +337,42 @@ mod tests {
         c.begin();
         c.push(json!({"role":"assistant","tool_calls":[{"id":n,"function":{"name":"bash","arguments":"{}"}}]}));
         c.push(json!({"role":"tool","tool_call_id":n,"content":json!({"exitCode":0,"stdout":label}).to_string()}));
+    }
+    #[test]
+    fn policy_edits_can_be_undone_without_dropping_control_messages_or_new_results() {
+        let ws = Workspace::new(None).unwrap();
+        let mut ctx = sample();
+        ctx.begin();
+        ctx.push(json!({"role":"user","content":"interrupted draft, no call ran"}));
+        assert_eq!(ctx.runtime_items().len(), 3);
+        assert!(ctx.apply_policy(Some(&[]), "focus", 70).unwrap());
+        assert_eq!(ctx.compact_percent, 70);
+        let raw = ctx.encode(json!({})).unwrap();
+        for marker in ["fixed-policy", "goal-marker", "interrupted draft", "focus"] {
+            assert!(raw.contains(marker));
+        }
+        for marker in [
+            "old-user-marker",
+            "large-tool-marker",
+            "current-tail-marker",
+        ] {
+            assert!(!raw.contains(marker));
+        }
+        add_call(&mut ctx, 3, "new result");
+        let view = ctx.publish(&ws).unwrap();
+        assert_eq!(
+            ctx.update(&view, r#"{"restore":true}"#).unwrap(),
+            "restored"
+        );
+        let raw = ctx.encode(json!({})).unwrap();
+        for marker in [
+            "old-user-marker",
+            "interrupted draft",
+            "new result",
+            "large-tool-marker",
+        ] {
+            assert_eq!(raw.matches(marker).count(), 1);
+        }
     }
     #[test]
     fn genuine_shell_edit_changes_the_next_provider_payload_without_touching_files() {

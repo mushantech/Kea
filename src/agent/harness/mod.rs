@@ -1,6 +1,10 @@
-//! An evolving method has no authority over model settings or tool permissions.
-//! Start with no method. Only a measured improvement creates a Git revision.
+//! The built-in Rust policy is also the first editable checkout. Only the
+//! host can authorize actions, score a candidate and activate a revision.
+mod builtin;
 mod history;
+mod policy;
+pub(super) use builtin::runtime::BASE_COMPACTION;
+pub(super) use policy::Runtime;
 mod runner;
 #[cfg(test)]
 mod tests;
@@ -28,6 +32,8 @@ const ACTIVE_CASES: usize = 64;
 #[serde(deny_unknown_fields)]
 struct Case {
     input: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state: Option<builtin::runtime::Frame>,
     expected: String,
     #[serde(default)]
     holdout: bool,
@@ -66,6 +72,12 @@ fn sources(dir: &Path) -> Trial<Fields> {
     Ok(files)
 }
 impl Method {
+    fn uses_runtime(&self) -> bool {
+        self.cases.iter().any(|c| c.state.is_some())
+    }
+    fn uses_advice(&self) -> bool {
+        self.cases.iter().any(|c| c.state.is_none())
+    }
     fn program(&self) -> Trial<Option<Program>> {
         if self.files.is_empty() {
             return Ok(None);
@@ -78,7 +90,8 @@ impl Method {
             && self.cases.len() <= ACTIVE_CASES
             && self.cases.iter().all(|c| {
                 !c.input.is_empty()
-                    && unique.insert(&c.input)
+                    && unique.insert((&c.input, &c.state))
+                    && c.valid_plan()
                     && [&c.input, &c.expected].iter().all(|s| {
                         s.len() <= 1024
                             && s.trim() == s.as_str()
@@ -98,14 +111,14 @@ impl Method {
         }
         let mut inputs = std::collections::BTreeSet::new();
         for case in &cases {
-            if !inputs.insert(&case.input)
-                || self
-                    .cases
-                    .iter()
-                    .any(|prior| prior.input == case.input && prior != case)
+            if !inputs.insert((&case.input, &case.state))
+                || self.cases.iter().any(|prior| {
+                    prior.input == case.input && prior.state == case.state && prior != case
+                })
             {
                 return Err(
-                    "Use unique inputs. Do not relabel an active case or change its split.".into(),
+                    "Use unique input/state pairs. Do not relabel a case or change its split."
+                        .into(),
                 );
             }
         }
@@ -138,7 +151,17 @@ impl Method {
             fs::write(dir.path().join(name), text)?
         }
         if self.files.is_empty() {
-            fs::write(dir.path().join("main.rs"), "fn main() {}\n")?;
+            fs::write(dir.path().join("main.rs"), include_str!("builtin.rs"))?;
+        }
+        // Old suggestion-only revisions do not have a frame adapter. Offer
+        // it when there is room, without overwriting any user module.
+        const ADAPTER: &str = include_str!("builtin/runtime.rs");
+        if !self.uses_runtime()
+            && !self.files.contains_key("runtime.rs")
+            && self.files.len() < 64
+            && self.files.values().map(String::len).sum::<usize>() + ADAPTER.len() <= 128 * 1024
+        {
+            fs::write(dir.path().join("runtime.rs"), ADAPTER)?;
         }
         fs::write(
             dir.path().join("cases.json"),
@@ -195,22 +218,9 @@ impl Checkout {
         ws: &Workspace,
         goal: &str,
         feed: &super::feed::Feed<'_>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Runtime> {
         self.method.write(&ws.harness)?;
-        if self.method.files.is_empty() {
-            return Ok(None);
-        }
-        let mut advice = None;
-        let status = match Program::build(&self.method.files, false).and_then(|p| p.invoke(goal)) {
-            Ok(text) if text.is_empty() => "skipped",
-            Ok(text) => {
-                advice = Some(text);
-                "applied"
-            }
-            Err(_) => "failed",
-        };
-        feed.emit(json!({"kind":"method","status":status,"revision":self.revision}));
-        Ok(advice)
+        Ok(Runtime::start(self, goal, feed))
     }
     fn commit(&mut self, method: Method, reason: &str) -> Result<Value> {
         let revision = self.history.save(&self.revision, &method, reason)?;

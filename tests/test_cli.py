@@ -250,6 +250,97 @@ cat result.txt"""
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["answer"], "recovered")
 
+    def test_agent_changes_the_running_rust_loop_and_rolls_back(self):
+        # Modify the very source that Kea exported, using only the agent's tools.
+        change = """    if _goal.starts_with("Focus") {
+        if frame.review {
+            plan.pause = true;
+        } else if frame.step == 1 {
+            plan.keep = Some(Vec::new());
+            if frame.tools.iter().any(|s| s == "install_tool") {
+                plan.hide.push("install_tool".into());
+            }
+        } else if frame.items.iter().any(|s| s.contains("observation-marker")) {
+            plan.keep = Some(Vec::new());
+            plan.note = "Observed once".into();
+            plan.hide.push("bash".into());
+        }
+        return plan;
+    }
+    if _goal == "Unexpected" { plan.hide.push("missing".into()); }"""
+        cases = [
+            {"input": "Focus one", "state": {"items": ["h0 old"], "tools": ["install_tool"]},
+             "expected": "keep= hide=install_tool"},
+            {"input": "Focus one", "state": {"step": 2, "items": ["r0 observation-marker"],
+             "tools": ["bash"]}, "expected": "keep= hide=bash note=Observed once"},
+            {"input": "Focus transfer", "state": {"step": 3, "items": ["r1 new observation-marker"],
+             "tools": ["bash", "sessions"]}, "expected": "keep= hide=bash note=Observed once", "holdout": True},
+            {"input": "Focus transfer", "state": {"review": True, "persistent": True},
+             "expected": "pause", "holdout": True},
+            {"input": "Unrelated", "state": {}, "expected": ""},
+        ]
+        script = """set -eu
+cd "$KEA_HARNESS"
+test -s runtime.rs
+grep 'pub fn decide' main.rs
+cat >"$KEA_SCRATCH/decision" <<'RS'
+""" + change + """
+RS
+sed "/let mut plan = Plan::default();/r $KEA_SCRATCH/decision" main.rs > "$KEA_SCRATCH/source"
+cat "$KEA_SCRATCH/source" >main.rs
+cat >cases.json <<'JSON'
+""" + json.dumps(cases) + "\nJSON\n"
+        replies = [
+            tool(call("bash", {"script": script})),
+            tool(call("harness", {"action": "test"}, "dry")),
+            tool(call("harness", {"action": "evolve", "message": "Use the current observation"}, "apply")),
+            text("old-history-marker"),
+            tool(call("bash", {"script": "printf observation-marker"})), text("Current answer"),
+            text("Handled"), tool(call("install_tool", {"script": "touch unexpected"})),
+            text("Restored"),
+        ]
+        def tools(request):
+            return [t["function"]["name"] for t in request["tools"]]
+
+        with gateway(self.key, replies) as (url, seen):
+            self.configure(url)
+            events = self.run_task("Improve on invented examples")
+            trials = [e["output"] for e in events if "activated" in (e.get("output") or {})]
+            self.assertEqual([r.get("activated") for r in trials], [False, True], trials)
+            self.assertTrue(trials[0]["evidence"]["replayed"])
+            revision = self.cli("harness", "history")[0]
+            self.assertEqual(revision["policy"], "custom")
+            self.assertTrue(revision["evidence"]["policyGain"])
+            self.assertEqual(revision["evidence"]["after"], [3, 2])
+            self.assertIn("install_tool", tools(seen[3]))
+            events = self.run_task("Focus on the real request")
+            self.assertNotIn("old-history-marker", json.dumps(seen[4]))
+            self.assertNotIn("install_tool", tools(seen[4]))
+            self.assertIn("bash", tools(seen[4]))
+            self.assertIn("install_tool", tools(seen[5]))
+            self.assertNotIn("bash", tools(seen[5]))
+            self.assertNotIn("observation-marker", json.dumps(seen[5]))
+            self.assertIn("Observed once", json.dumps(seen[5]))
+            self.assertIn("Focus on the real request", json.dumps(seen[5]))
+            changes = [e for e in events if e.get("source") == "harness"]
+            self.assertEqual([e["turn"] for e in changes], [1, 2])
+            self.assertTrue(all(e["revision"] == revision["revision"] for e in changes))
+            history = self.cli("-w", self.work, "history")[0]["history"]
+            self.assertEqual(history[0]["answer"], "old-history-marker")
+            current = json.dumps(self.cli("-w", self.work, "context"))
+            self.assertNotIn("old-history-marker", current)
+            self.assertIn("Observed once", current)
+            events = self.run_task("Unexpected")
+            self.assertTrue(any(e.get("status") == "fallback" for e in events))
+            self.assertIn("install_tool", tools(seen[6]))
+            self.run_task("Focus and ignore hidden tools", ok=False)
+            self.assertFalse((self.work / "unexpected").exists())
+            self.cli("harness", "restore", "initial")
+            self.assertEqual(self.cli("harness", "history")[0]["policy"], "builtin")
+            self.run_task("Focus after restoring")
+            self.assertIn("install_tool", tools(seen[8]))
+            self.assertIn("Current answer", json.dumps(seen[8]))
+
     def test_feedback_promotes_rust_only_after_replay_then_rollback(self):
         advice = "Mention failing tests before total counts."
         code = """use std::io::Read;

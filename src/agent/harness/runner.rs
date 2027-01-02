@@ -49,7 +49,7 @@ impl Program {
         execute(
             &ws,
             &format!(
-                "rustc --edition=2021 -F unsafe-code -C strip=symbols -C debuginfo=0 -C codegen-units=1 {entry} -o \"$KEA_SCRATCH/runner\""
+                "rustc --edition=2021 --cfg kea_guest -F unsafe-code -C strip=symbols -C debuginfo=0 -C codegen-units=1 {entry} -o \"$KEA_SCRATCH/runner\""
             ),
             15,
         )?;
@@ -87,7 +87,18 @@ impl Program {
         super::sources(&ws.work)
     }
     pub fn invoke(&self, request: &str) -> Trial<String> {
+        self.invoke_frame(request, None)
+    }
+    pub fn invoke_frame(
+        &self,
+        request: &str,
+        frame: Option<&super::builtin::runtime::Frame>,
+    ) -> Trial<String> {
         let ws = self.worker()?;
+        if let Some(state) = frame {
+            ws.seed("frame", &state.encode())
+                .map_err(|_| "Cannot prepare runtime state.")?;
+        }
         ws.seed("input.txt", request)
             .map_err(|_| "Cannot prepare input.")?;
         let reply = execute(&ws, "kea-method < input.txt", RUN_SECONDS)?;

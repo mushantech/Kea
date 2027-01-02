@@ -1,8 +1,8 @@
 use super::*;
 #[cfg(unix)]
-use crate::agent::workspace::rust_runtime;
+pub(super) use crate::agent::workspace::rust_runtime;
 #[cfg(windows)]
-fn rust_runtime() -> Option<()> {
+pub(super) fn rust_runtime() -> Option<()> {
     // These probes require the optional offline Linux toolchain, not rustc.exe.
     std::env::var_os("KEA_WSL_DISTRO")
         .filter(|v| !v.is_empty())
@@ -12,6 +12,7 @@ fn rust_runtime() -> Option<()> {
 fn example(input: &str, expected: &str, holdout: bool) -> Case {
     Case {
         input: input.into(),
+        state: None,
         expected: expected.into(),
         holdout,
     }
@@ -229,4 +230,97 @@ fn retiring_a_case_cannot_conceal_a_regression() {
     let report = trial::evaluate(&old, &mut next).unwrap();
     assert_eq!(report["retiredMatches"], json!([1, 1]));
     assert_eq!(report["eligible"], true);
+}
+
+#[test]
+fn initial_source_is_the_running_policy_and_cannot_win_against_itself() {
+    use builtin::runtime::Frame;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("active");
+    Method::default().write(&path).unwrap();
+    let frame = Frame {
+        items: vec!["h0 first\nsecond".into(), "r0 $HOME".into()],
+        tools: vec!["bash".into()],
+        ..Default::default()
+    };
+    let mut before = example("One request", "", false);
+    before.state = Some(frame.clone());
+    let mut after = example("One request", "pause", true);
+    after.state = Some(Frame {
+        step: 3,
+        persistent: true,
+        review: true,
+        idle: 2,
+        ..Default::default()
+    });
+    fs::write(
+        path.join("cases.json"),
+        serde_json::to_vec(&[before, after]).unwrap(),
+    )
+    .unwrap();
+    let mut candidate = Method::default().candidate(&path, "Trial".into()).unwrap();
+    assert_eq!(candidate.files["main.rs"], include_str!("builtin.rs"));
+    assert_eq!(
+        candidate.files["runtime.rs"],
+        include_str!("builtin/runtime.rs")
+    );
+    for invalid in [
+        "pause",
+        "hide=computer",
+        "keep=r0,h0",
+        "hide=bash,bash",
+        "keep=h0,h0",
+        "compact=101",
+        "note=a\nb",
+        "keep=h9",
+        "grant=full",
+    ] {
+        let mut case = example("trial", invalid, false);
+        case.state = Some(frame.clone());
+        assert!(!case.valid_plan(), "{invalid}");
+    }
+    if rust_runtime().is_none() {
+        return;
+    }
+    let report = trial::evaluate(&Method::default(), &mut candidate).unwrap();
+    assert_eq!(report["before"], json!([1, 1]));
+    assert_eq!(report["after"], report["before"]);
+    assert_eq!(report["eligible"], false);
+}
+
+#[test]
+fn advice_migrates_without_becoming_a_runtime_or_disabling_one() {
+    if rust_runtime().is_none() {
+        return;
+    }
+    let old = Method {
+        files: Fields::from([(
+            "main.rs".into(),
+            r#"fn main(){println!("legacy suggestion")}"#.into(),
+        )]),
+        cases: vec![example("normal", "legacy suggestion", false)],
+        ..Default::default()
+    };
+    let mut mixed = old.clone();
+    mixed.files.insert(
+        "main.rs".into(),
+        r#"fn main(){
+        if std::path::Path::new("frame").exists() { println!("compact=60"); }
+        else { println!("legacy suggestion"); }
+    }"#
+        .into(),
+    );
+    for (s, h) in [("training", false), ("transfer", true)] {
+        let mut case = example(s, "compact=60", h);
+        case.state = Some(Default::default());
+        mixed.cases.push(case);
+    }
+    let gain = trial::evaluate(&old, &mut mixed).unwrap();
+    assert_eq!(gain["before"], json!([1, 0]));
+    assert_eq!(gain["eligible"], true);
+    let mut next = mixed.clone();
+    next.cases.retain(|c| c.state.is_none());
+    next.cases
+        .push(example("unseen", "legacy suggestion", true));
+    assert!(trial::evaluate(&mixed, &mut next).is_err());
 }

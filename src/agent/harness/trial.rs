@@ -23,19 +23,28 @@ impl Score {
             .iter()
             .zip(&self.0)
             .filter(|(_, ok)| !**ok)
-            .map(|(c, _)| format!("{}\t{}\n", c.input, c.expected))
+            .map(|(c, _)| format!("{}\t{}\n", c.feedback_input(), c.expected))
             .collect()
     }
 }
 
 fn score(program: Option<&Program>, tests: &[&Case]) -> Trial<Score> {
+    score_as(None, program, tests)
+}
+
+// Match the live dispatch for both sides of a migration. Legacy advice
+// programs never decide on frames. Runtime-only programs never emit advice.
+fn score_as(method: Option<&Method>, program: Option<&Program>, tests: &[&Case]) -> Trial<Score> {
     let mut results = Vec::new();
     for c in tests {
-        let output = if let Some(exe) = program {
-            exe.invoke(&c.input)?
-        } else {
-            String::new()
-        };
+        let active = method.is_none_or(|m| {
+            if c.state.is_some() {
+                m.uses_runtime()
+            } else {
+                m.uses_advice()
+            }
+        });
+        let output = c.evaluate(program.filter(|_| active))?;
         results.push(output == c.expected);
     }
     Ok(Score(results))
@@ -98,14 +107,19 @@ pub(super) fn evaluate(old: &Method, candidate: &mut Method) -> Trial<Value> {
     if train.is_empty() || test.is_empty() {
         return Err("Include training and separate holdout examples in cases.json.".into());
     }
+    if old.uses_runtime() && !candidate.uses_runtime() {
+        return Err(
+            "Keep runtime cases in both groups, or restore initial to disable the policy.".into(),
+        );
+    }
     let retired: Vec<_> = old
         .cases
         .iter()
         .filter(|c| !candidate.cases.contains(c))
         .collect();
     let baseline = old.program()?;
-    let before = score(baseline.as_ref(), &train)?;
-    let unseen = score(baseline.as_ref(), &test)?;
+    let before = score_as(Some(old), baseline.as_ref(), &train)?;
+    let unseen = score_as(Some(old), baseline.as_ref(), &test)?;
     let mut report =
         json!({"train":train.len(),"holdout":test.len(),"before":[before.count(),unseen.count()]});
     let recursive = candidate.files.contains_key("improve.rs");
@@ -145,9 +159,22 @@ pub(super) fn evaluate(old: &Method, candidate: &mut Method) -> Trial<Value> {
     };
     let gained = learned.beats(&before) && transfer.beats(&unseen);
     report["after"] = json!([learned.count(), transfer.count()]);
-    report["eligible"] = json!(qualified && gained);
+    // Advice examples cannot promote a new execution policy by themselves.
+    // Both splits must show a new correct runtime decision when behavior changes.
+    let improved_policy = |group: &[&Case], old: &Score, new: &Score| {
+        group
+            .iter()
+            .enumerate()
+            .any(|(i, c)| c.state.is_some() && !old.0[i] && new.0[i])
+    };
+    let runtime = candidate.uses_runtime();
+    let policy_gain =
+        improved_policy(&train, &before, &learned) && improved_policy(&test, &unseen, &transfer);
+    report["runtime"] = json!(runtime);
+    report["policyGain"] = json!(policy_gain);
+    report["eligible"] = json!(qualified && gained && (!runtime || policy_gain));
     report["unresolvedTraining"] = json!(learned.misses(&train));
-    if qualified && gained {
+    if report["eligible"] == true {
         // Recompile and replay the selected version, including previously
         // retained examples. A flaky success does not change the active head.
         let replay = Program::build(&candidate.files, false)?;
@@ -158,8 +185,8 @@ pub(super) fn evaluate(old: &Method, candidate: &mut Method) -> Trial<Value> {
             );
         }
         if !retired.is_empty() {
-            let previous = score(baseline.as_ref(), &retired)?;
-            let next = score(Some(&replay), &retired)?;
+            let previous = score_as(Some(old), baseline.as_ref(), &retired)?;
+            let next = score_as(Some(candidate), Some(&replay), &retired)?;
             report["retiredMatches"] = json!([previous.count(), next.count()]);
             if !next.preserves(&previous) {
                 report["eligible"] = json!(false);

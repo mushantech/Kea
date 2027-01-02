@@ -35,5 +35,9 @@ rustix = { version = "1", features = ["process", "fs"] }
 process-wrap = { version = "11.1.0", default-features = false, features = ["std", "job-object", "creation-flags", "kill-on-drop"] }
 winapi-util = "0.1.11"
 
+# The same policy source is compiled by Cargo and by the offline, std-only guest.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kea_guest)'] }
+
 [profile.release]
 strip = true

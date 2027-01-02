@@ -9,7 +9,12 @@ pub(super) fn encode(mut body: Value) -> Result<String> {
         .and_then(|a| a.split_first())
         .ok_or(INVALID_TURN)?;
     body["system"] = system["content"].clone();
-    for tool in body["tools"].as_array_mut().ok_or(INVALID_TURN)? {
+    for tool in body
+        .get_mut("tools")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
         let f = tool["function"].take();
         *tool =
             json!({"name":f["name"],"description":f["description"],"input_schema":f["parameters"]});
@@ -74,6 +79,13 @@ pub(super) fn encode(mut body: Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn supports_a_policy_with_no_visible_tools() {
+        let raw = encode(json!({"messages":[{"role":"system","content":"rules"},{"role":"user","content":"task"}],"max_tokens":1024})).unwrap();
+        let request: Value = serde_json::from_str(&raw).unwrap();
+        assert!(request.get("tools").is_none());
+        assert_eq!(request["messages"][0]["content"][0]["text"], "task");
+    }
     #[test]
     fn preserves_tool_pairs_images_and_large_prompts_in_the_actual_request() {
         let long = "evidence ".repeat(50_000);
