@@ -106,6 +106,8 @@ npm test
 npm run dist
 ```
 
+Packaging runs a locked Cargo build and copies the executable reported by Cargo for that invocation. Use a native host for release validation. Cross-packaging from a Mac also requires the target toolchain and linker. For example, `npm run dist -- darwin-x64` uses `x86_64-apple-darwin` on Apple silicon. The Windows cross target is `x86_64-pc-windows-gnullvm`. A failed cross-build stops packaging even if an older executable is still in the staging directory.
+
 Packages and checksums appear under `.cache/desktop/dist/`. The build verifies pinned Electron, Anthropic CLI, PortableGit and ModelTrace assets. Production signing uses `KEA_MAC_IDENTITY` and the builder's Apple notarization credentials, or Windows signing variables such as `WIN_CSC_LINK`. Keep certificates and credentials outside the repository.
 
 On macOS, `npm run verify` mounts and checks the disk image, copies the app to a temporary location, tests launch against a loopback provider, interrupts a stream, exercises Bash, approvals, model settings and checks, then relaunches with the same disposable profile. Windows silent install and uninstall run only on a disposable hosted runner. See [desktop.yml](../.github/workflows/desktop.yml).

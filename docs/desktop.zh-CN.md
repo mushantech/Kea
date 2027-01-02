@@ -69,6 +69,8 @@ npm test
 npm run dist
 ```
 
+打包时会调用 Cargo，以锁定的依赖构建，并使用本次返回的可执行文件。发布前请在目标系统上验证安装。Mac 跨平台打包还需要对应的 Rust 工具链和链接器。Apple 芯片上运行 `npm run dist -- darwin-x64` 会构建 `x86_64-apple-darwin`，Windows 跨平台目标是 `x86_64-pc-windows-gnullvm`。即使缓存中有旧程序，构建失败也会停止打包。
+
 产物和校验和在 `.cache/desktop/dist/`。构建时按固定版本校验 Electron、Anthropic CLI、PortableGit 和 ModelTrace。macOS 默认使用本机临时签名。配置签名时通过构建机提供 `KEA_MAC_IDENTITY` 和 electron-builder 使用的 Apple 公证凭据。Windows 使用 `WIN_CSC_LINK` 等签名环境变量。证书与私钥不入库。
 
 macOS 运行 `npm run verify` 验证磁盘映像、签名及资源，然后复制到临时目录，使用隔离的本地模拟渠道检查启动、断连恢复、Bash、授权、模型检测、持久化和退出。Windows 的静默安装与卸载检查只在一次性的 GitHub 托管机器上执行，避免影响开发者已安装的应用。工作流见 [desktop.yml](../.github/workflows/desktop.yml)。
