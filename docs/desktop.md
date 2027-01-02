@@ -6,9 +6,9 @@ English · [简体中文](desktop.zh-CN.md) · [Home](../README.md)
 
 | Computer | Package | Installation |
 | --- | --- | --- |
-| Apple silicon Mac | `Kea-0.6.0-mac-arm64.dmg` | Open the disk image, drag Kea to Applications and launch the installed copy |
-| Intel Mac | `Kea-0.6.0-mac-x64.dmg` | Use the Intel disk image and drag Kea to Applications |
-| Windows x64 | `Kea-0.6.0-windows-x64.exe` | Run the per-user installer and open the Kea shortcut |
+| Apple silicon Mac | `Kea-0.7.0-mac-arm64.dmg` | Open the disk image, drag Kea to Applications and launch the installed copy |
+| Intel Mac | `Kea-0.7.0-mac-x64.dmg` | Use the Intel disk image and drag Kea to Applications |
+| Windows x64 | `Kea-0.7.0-windows-x64.exe` | Run the per-user installer and open the Kea shortcut |
 
 These are the [build outputs](#build-and-verify). A source checkout does not contain binaries. The app includes a Rust service, Anthropic CLI and offline fingerprint reference assets. The Windows installer includes Git Bash. The Mac build includes the input helper.
 
@@ -51,6 +51,20 @@ Choose permissions below the composer. The last two modes require confirmation a
 **macOS** uses the system sandbox by default. Git needs the command line tools. For Rust policy evaluation install Rust and Xcode Command Line Tools. The app can find rustup under `~/.cargo/bin` even when launched from Finder. Isolated Bash can use the Python framework supplied by Apple's developer tools if available. Desktop control may require Accessibility and Screen Recording permission.
 
 **Windows** starts in chat-only mode without an isolated environment. Choose either local mode to run the bundled Git Bash. A trusted WSL2 distribution is optional for offline Bash and required for isolated Rust policy evaluation. Set `KEA_WSL_DISTRO` to the installed distribution name before launching Kea. Use a non-root default user, disable Windows interop and install GNU tools, Git, a Linux Rust toolchain and bubblewrap with `--disable-userns`. User namespaces must be available. An unavailable sandbox stops the action. The model pipe is available to local Git Bash and is currently unavailable inside the WSL sandbox.
+
+## Computer use
+
+Open **Settings → Computer use → Run check**. Kea opens a hidden sample page, fills a field, chooses an option and confirms exactly one submission. The check captures only that page. It works before you connect a model. The two timings separate startup from the three actions and capture.
+
+In chat, select **Approve for me** or **Full access** and describe the target and outcome. For example, ask Kea to open a local test page in its background browser, complete the fields and report the reference shown after submission. In **Approve for me**, the reviewer sees a whole proposed batch before any of its steps run.
+
+- **Background browser** runs inside the desktop app. Each task gets a temporary browser session without your personal cookies or Kea's settings bridge. Kea can use visible labels and controls, including open web components and single-choice menus. For a canvas it can request a screenshot and use coordinates. The browser closes when the task ends or is cancelled. It blocks popups, downloads, native file dialogs and access to the local Kea service. Use a native window for an existing signed-in session.
+- **Desktop apps** on macOS and Windows support window discovery, window-relative screenshots, accessible controls and keyboard or pointer input. Ask for a specific app or window. Native keyboard and pointer actions may bring it to the foreground and move your pointer. Avoid using the same window during input. Some apps do not expose accessible controls or permit capture. A failed single-window capture never falls back to the full screen.
+- **Permissions** on macOS belong to the launching app. Enable Accessibility for input and Screen Recording for captures in System Settings, then reopen Kea and choose **Recheck**. For the CLI grant access to the terminal. On Windows keep the desktop unlocked. Higher-privilege windows can reject input.
+
+The `computer` tool accepts up to 24 steps per batch. It can return visible controls or one final screenshot with the result. Use `browse` with an HTTP(S) URL in `value`, then `window: "web"` to operate the same page during the task. For a native app, use `windows` with the app name in `value`, then `observe` with a returned window token. Use `press` and `fill` with the observed element identifiers. Coordinates match the screenshot dimensions. Verify the effect after navigation or interruption before trying again.
+
+The chat shows local elapsed time and completed actions. This excludes model latency and approval. A dispatched action alone cannot confirm that a site accepted a change. Text observations can enter the conversation. Requested screenshots go to the selected model and are omitted from the saved conversation. Keep sensitive content outside the target and avoid full-screen captures.
 
 ## Work and learning
 

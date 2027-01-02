@@ -9,7 +9,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
+
 use serde_json::{Value, json};
 use std::{
     io::{Read, Seek, Write},
@@ -21,71 +21,12 @@ const DESKTOP: Problem = Problem(
     StatusCode::SERVICE_UNAVAILABLE,
     "Desktop action unavailable. Check screen recording and accessibility permissions for Kea or your terminal, or use a supported graphical session.",
 );
-const ACTIONS: [&str; 10] = [
-    "status",
-    "open",
-    "screenshot",
-    "move",
-    "click",
-    "double_click",
-    "right_click",
-    "scroll",
-    "type",
-    "key",
-];
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Plan {
-    pub action: String,
-    pub x: Option<i32>,
-    pub y: Option<i32>,
-    pub value: Option<String>,
-    pub lines: Option<i32>,
-}
-
-impl Plan {
-    pub fn validate(&self) -> Result<()> {
-        let value = self.value.as_deref().unwrap_or_default();
-        ensure(
-            ACTIONS.contains(&self.action.as_str()) && value.len() <= 8192 && !value.contains('\0'),
-        )?;
-        match self.action.as_str() {
-            "move" | "click" | "double_click" | "right_click" => {
-                ensure(self.x.is_some() && self.y.is_some())
-            }
-            "scroll" => ensure(
-                self.lines
-                    .is_some_and(|n| (-100..=100).contains(&n) && n != 0),
-            ),
-            "key" => ensure(
-                !value.is_empty()
-                    && value.len() <= 64
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'+'),
-            ),
-            "type" => ensure(!value.is_empty()),
-            "open" => ensure(reqwest::Url::parse(value).is_ok_and(|u| {
-                matches!(u.scheme(), "https" | "http")
-                    && u.has_host()
-                    && u.username().is_empty()
-                    && u.password().is_none()
-            })),
-            _ => Ok(()),
-        }
-    }
-}
-
-pub(in crate::agent) fn tool() -> Value {
-    json!({"type":"function","function":{"name":"computer",
-        "description":"Control the user's actual computer. Check status first. Open an http(s) URL in the default browser. A screenshot shares the main display with the provider. Use only when relevant. Use screen coordinates from the screenshot. Scroll positive lines up. For type use value. For key use a chord like cmd+l, ctrl+c, shift+tab, return or escape. Confirm outcomes by observing the screen.",
-        "parameters":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
-          "action":{"type":"string","enum":ACTIONS},"x":{"type":"integer"},"y":{"type":"integer"},
-          "lines":{"type":"integer"},"value":{"type":"string"}
-        }}
-    }})
-}
+mod plan;
+use crate::config::desktop::surface;
+pub(crate) use plan::Plan;
+pub(in crate::agent) use plan::tool;
+use std::time::Instant;
+static NATIVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn execute(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>> {
     let mut args = tempfile::tempfile()?;
@@ -107,16 +48,38 @@ async fn execute(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(in crate::agent) async fn run(ws: &Workspace, plan: &Plan) -> Result<Value> {
+pub(in crate::agent) async fn run(
+    ws: &Workspace,
+    plan: &Plan,
+    window: &mut surface::Window,
+) -> Result<Value> {
     ensure(ws.full_access)?;
     plan.validate()?;
+    let start = Instant::now();
+    let mut result = if plan.web() {
+        window
+            .run(serde_json::to_value(plan).map_err(|_| INVALID)?)
+            .await?
+    } else {
+        let _lock = NATIVE.lock().await;
+        native(ws, plan).await?
+    };
+    ensure(result.is_object())?;
+    if plan.action() == "status" {
+        result["backgroundWeb"] = json!(surface::available());
+    }
+    result["elapsedMs"] = json!(start.elapsed().as_millis());
+    Ok(result)
+}
+
+async fn native(ws: &Workspace, plan: &Plan) -> Result<Value> {
     #[cfg(unix)]
-    if plan.action == "open" {
+    if plan.action() == "open" {
         #[cfg(target_os = "macos")]
         let mut cmd = host::command("/usr/bin/open");
         #[cfg(not(target_os = "macos"))]
         let mut cmd = host::command("/usr/bin/xdg-open");
-        cmd.arg(plan.value.as_deref().ok_or(INVALID)?);
+        cmd.arg(plan.single.value.as_deref().ok_or(INVALID)?);
         execute(cmd, &[]).await?;
         return Ok(json!({"action":"open","dispatched":true}));
     }
@@ -128,7 +91,9 @@ async fn platform(ws: &Workspace, plan: &Plan) -> Result<Value> {
     let dir = tempfile::tempdir_in(ws.scratch.parent().ok_or(INVALID)?)?;
     #[cfg(target_os = "macos")]
     let cmd = {
-        let mut cmd = match std::env::var_os("KEA_INPUT_HELPER") {
+        let mut cmd = match std::env::var_os("KEA_INPUT_HELPER")
+            .or_else(|| crate::runtime::input_helper().map(Into::into))
+        {
             Some(helper) => {
                 let path = std::path::PathBuf::from(helper);
                 ensure(path.is_absolute() && path.is_file()).map_err(|_| DESKTOP)?;
@@ -136,7 +101,20 @@ async fn platform(ws: &Workspace, plan: &Plan) -> Result<Value> {
             }
             None => {
                 let mut cmd = host::command("/usr/bin/swift");
-                cmd.args(["-e", include_str!("computer/macos.swift")]);
+                cmd.args([
+                    "-e",
+                    concat!(
+                        include_str!("computer/macOS/Window.swift"),
+                        "\n",
+                        include_str!("computer/macOS/Accessibility.swift"),
+                        "\n",
+                        include_str!("computer/macOS/Input.swift"),
+                        "\n",
+                        include_str!("computer/macOS/Snapshot.swift"),
+                        "\n",
+                        include_str!("computer/macOS/main.swift")
+                    ),
+                ]);
                 cmd
             }
         };
@@ -147,12 +125,18 @@ async fn platform(ws: &Workspace, plan: &Plan) -> Result<Value> {
     let cmd = {
         let mut cmd = crate::runtime::powershell()?;
         cmd.current_dir(crate::runtime::drive_path(dir.path())?)
-            .arg(include_str!("computer/windows.ps1"));
+            .arg(concat!(
+                include_str!("computer/start.ps1"),
+                "\nAdd-Type -TypeDefinition @'\n",
+                include_str!("computer/windows.cs"),
+                "\n'@\n",
+                include_str!("computer/windows.ps1")
+            ));
         cmd
     };
     let out = execute(cmd, &serde_json::to_vec(plan).map_err(|_| INVALID)?).await?;
     let mut value: Value = serde_json::from_slice(&out).map_err(|_| DESKTOP)?;
-    if plan.action == "screenshot" && value.get("error").is_none() {
+    if plan.image() && value.get("error").is_none() {
         let bytes = std::fs::read(dir.path().join("display.jpg")).map_err(|_| DESKTOP)?;
         ensure(bytes.starts_with(&[0xff, 0xd8]) && bytes.len() <= 8 * 1024 * 1024)?;
         value["jpeg"] = json!(STANDARD.encode(bytes));
@@ -162,6 +146,53 @@ async fn platform(ws: &Workspace, plan: &Plan) -> Result<Value> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 async fn platform(_ws: &Workspace, plan: &Plan) -> Result<Value> {
+    if plan.window.is_some() || plan.action() == "windows" {
+        return Ok(
+            json!({"error":"Native X11 uses main-display coordinates. Use screenshot, then batch without a window."}),
+        );
+    }
+    let mut result = json!({});
+    let steps = if plan.steps.is_empty() {
+        std::slice::from_ref(&plan.single)
+    } else {
+        &plan.steps
+    };
+    if steps.iter().any(|s| {
+        !matches!(
+            s.action.as_str(),
+            "status"
+                | "screenshot"
+                | "move"
+                | "click"
+                | "double_click"
+                | "right_click"
+                | "type"
+                | "key"
+                | "scroll"
+                | "wait"
+                | "drag"
+        )
+    }) {
+        return Err(INVALID);
+    }
+    for (i, step) in steps.iter().enumerate() {
+        result = match x11(step).await {
+            Ok(v) => v,
+            Err(e) => return Ok(json!({"error":e.1,"completed":i})),
+        };
+    }
+    if plan.capture && plan.action() != "screenshot" {
+        let screenshot: plan::Step =
+            serde_json::from_value(json!({"action":"screenshot"})).map_err(|_| INVALID)?;
+        result = x11(&screenshot).await?;
+    }
+    if !plan.steps.is_empty() {
+        result["completed"] = json!(steps.len());
+    }
+    Ok(result)
+}
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn x11(plan: &plan::Step) -> Result<Value> {
     let x11 = std::env::var_os("DISPLAY").is_some();
     if plan.action == "status" {
         return Ok(
@@ -193,7 +224,30 @@ async fn platform(_ws: &Workspace, plan: &Plan) -> Result<Value> {
                 plan.value.as_deref().ok_or(INVALID)?,
             ]);
         }
+        "wait" => {
+            tokio::time::sleep(Duration::from_millis(u64::from(plan.ms.ok_or(INVALID)?))).await;
+            return Ok(json!({"action":"wait","dispatched":true}));
+        }
+        "drag" => {
+            cmd.args([
+                "mousemove",
+                "--",
+                &plan.x.ok_or(INVALID)?.to_string(),
+                &plan.y.ok_or(INVALID)?.to_string(),
+                "mousedown",
+                "1",
+                "mousemove",
+                "--",
+                &plan.end_x.ok_or(INVALID)?.to_string(),
+                &plan.end_y.ok_or(INVALID)?.to_string(),
+                "mouseup",
+                "1",
+            ]);
+        }
         "scroll" => {
+            if let (Some(x), Some(y)) = (plan.x, plan.y) {
+                cmd.args(["mousemove", "--", &x.to_string(), &y.to_string()]);
+            }
             let n = plan.lines.ok_or(INVALID)?;
             cmd.args([
                 "click",
@@ -243,7 +297,10 @@ mod tests {
             );
         }
         let p = serde_json::from_value::<Plan>(json!({"action":"status"})).unwrap();
-        assert_eq!(run(&ws, &p).await, Err(INVALID));
+        assert_eq!(
+            run(&ws, &p, &mut surface::Window::default()).await,
+            Err(INVALID)
+        );
         Ok(())
     }
 }

@@ -83,7 +83,7 @@ pub(super) enum Scope {
     Global,
 }
 pub(super) enum Action {
-    Computer(computer::Plan),
+    Computer(Box<computer::Plan>),
     Bash {
         script: String,
         scope: Option<Scope>,
@@ -144,7 +144,7 @@ impl Call {
             "computer" if caps.desktop && raw.len() <= 32_768 => {
                 let plan: computer::Plan = serde_json::from_str(raw).map_err(|_| INVALID_TURN)?;
                 plan.validate()?;
-                Ok(Action::Computer(plan))
+                Ok(Action::Computer(Box::new(plan)))
             }
             "browser" if caps.browser && raw.len() <= 16_384 => {
                 let plan: browser::Plan = serde_json::from_str(raw).map_err(|_| INVALID_TURN)?;

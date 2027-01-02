@@ -298,6 +298,34 @@ async function test(exe) {
   let discovery = 0,
     calls = 0
   const server = createServer(async (req, res) => {
+    if (req.url === '/board') {
+      assert(!req.headers.authorization && !req.headers.cookie)
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.end(`<!doctype html><meta charset="utf-8">
+        <div id="sample"></div>
+        <template>
+          <label>Reference <input type="text"></label>
+          <label><input type="checkbox">Priority</label>
+          <button>Confirm</button><p>Waiting</p>
+        </template>
+        <script>
+          const form=document.querySelector('#sample').attachShadow({mode:'open'})
+          form.append(document.querySelector('template').content.cloneNode(true))
+          const [field,box]=form.querySelectorAll('input')
+          let count=0
+          form.querySelector('button').onclick=()=>{
+            count++
+            const ok = count===1 && field.value==='Test 蓝鹦鹉' && box.checked &&
+              !window.keaDesktop && !window.require && !window.process
+            form.querySelector('p').textContent=ok?'Confirmed once':'Failed'
+          }
+        </script>`)
+      return
+    }
+    if (req.url === '/favicon.ico') {
+      res.writeHead(204).end()
+      return
+    }
     assert(req.headers.authorization === 'Bearer ' + key, 'Bad fixture authentication.')
     if (req.method === 'GET' && req.url === '/v1/models') {
       discovery++
@@ -321,7 +349,7 @@ async function test(exe) {
     const body = JSON.parse(raw)
     assert.equal(body.model, 'local-demo')
     calls++
-    await acceptance.reply(calls, body, res)
+    await acceptance.reply(calls, body, res, new URL('/board', api).href)
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')

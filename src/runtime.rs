@@ -60,6 +60,10 @@ pub(crate) fn rust() -> Option<PathBuf> {
     });
     SYSROOT.clone()
 }
+#[cfg(target_os = "macos")]
+pub(crate) fn input_helper() -> Option<PathBuf> {
+    bundled("bin/kea-input").filter(|path| path.is_file())
+}
 pub(crate) fn node() -> Option<PathBuf> {
     setting("NODE")
         .map(PathBuf::from)

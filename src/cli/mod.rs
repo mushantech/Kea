@@ -112,19 +112,23 @@ enum Method {
 }
 fn desktop_channel() -> Result<Option<String>> {
     use std::io::{BufRead, Read};
-    let mut line = zeroize::Zeroizing::new(String::new());
-    if io::stdin()
-        .lock()
-        .take(8 * 1024 * 1024)
-        .read_line(&mut line)?
-        == 0
-    {
-        return Ok(None);
+    loop {
+        let mut line = zeroize::Zeroizing::new(String::new());
+        if io::stdin()
+            .lock()
+            .take(8 * 1024 * 1024)
+            .read_line(&mut line)?
+            == 0
+        {
+            return Ok(None);
+        }
+        if !line.ends_with('\n') {
+            return Err(kea::error::CONFIG);
+        }
+        if !kea::config::desktop::surface::consume(&line) {
+            return kea::config::desktop::update(&line).map(Some);
+        }
     }
-    if !line.ends_with('\n') {
-        return Err(kea::error::CONFIG);
-    }
-    kea::config::desktop::update(&line).map(Some)
 }
 async fn desktop_updates(server: &web::Server) {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
@@ -214,6 +218,11 @@ async fn execute(cli: Cli) -> Result<bool> {
             {
                 if desktop {
                     desktop_channel()?.ok_or(kea::error::CONFIG)?;
+                    if std::env::var_os("KEA_DESKTOP_SURFACE").as_deref()
+                        == Some(std::ffi::OsStr::new("1"))
+                    {
+                        kea::config::desktop::surface::enable();
+                    }
                 }
                 let live = live::Live::new(profile, options)?;
                 let server = web::Server::start(live.clone(), port, builtin).await?;

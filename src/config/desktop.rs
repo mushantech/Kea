@@ -1,5 +1,6 @@
 //! Private desktop control pipe. Only the trusted parent can replace a
 //! channel. Personal UI code can select an advertised model, never a URL.
+pub mod surface;
 use super::{Config, Credential, Model, Provider};
 use crate::error::{CONFIG, Result};
 use serde::Deserialize;

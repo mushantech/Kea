@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { access, chmod, copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { access, chmod, copyFile, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import extract from '@electron-internal/extract-zip'
@@ -147,6 +147,8 @@ async function copyRuntime(target, runtime) {
     // Compile on the build host. A fresh Mac should never have to compile
     // Swift (or install Xcode) just to check its accessibility permissions.
     const arch = target === 'darwin-arm64' ? 'arm64' : 'x86_64'
+    const mac = resolve(project, '../src/agent/sandbox/computer/macOS')
+    const sources = (await readdir(mac)).filter((name) => name.endsWith('.swift')).sort()
     execFileSync(
       '/usr/bin/xcrun',
       [
@@ -156,7 +158,7 @@ async function copyRuntime(target, runtime) {
         arch + '-apple-macosx13.0',
         '-file-prefix-map',
         project + '=.',
-        join(project, '../src/agent/sandbox/computer/macos.swift'),
+        ...sources.map((name) => join(mac, name)),
         '-o',
         join(runtime, 'bin/kea-input'),
       ],

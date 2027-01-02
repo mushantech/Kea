@@ -109,7 +109,7 @@ async function dist({ name, runtime, archive }) {
       ],
     },
     win: {
-      icon: 'build/generated/icon.png',
+      icon: 'build/generated/windows.png',
       signExecutable: Boolean(process.env.CSC_LINK || process.env.WIN_CSC_LINK),
     },
     toolsets: { nsis },

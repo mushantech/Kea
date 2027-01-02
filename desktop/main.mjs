@@ -8,6 +8,7 @@ import {
   safeStorage,
   session,
   shell,
+  systemPreferences,
 } from 'electron'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -16,6 +17,8 @@ import { startAccounts } from './accounts/index.mjs'
 import { chatPage, fromTop, webLink } from './main/policy.mjs'
 import { openWorkspace } from './main/workspace.mjs'
 import { localService } from './main/service.mjs'
+import { createSurfaces } from './main/surface.mjs'
+import { computerSettings } from './main/computer-settings.mjs'
 
 const folder = import.meta.dirname
 // Disabling file: privileges also disables direct navigation inside ASAR.
@@ -64,11 +67,17 @@ let settings,
   recovered = false
 let recovering = false
 const failures = []
-const service = localService(resourcesPath, () => {
-  if (closing) return
-  accounts?.disconnected()
-  if (!recovering && chat) void restoreService()
-})
+const surfaces = createSurfaces(BrowserWindow, session)
+const service = localService(
+  resourcesPath,
+  () => {
+    if (closing) return
+    accounts?.disconnected()
+    if (!recovering && chat) void restoreService()
+  },
+  undefined,
+  surfaces,
+)
 
 async function restoreService() {
   recovering = true
@@ -172,6 +181,7 @@ function showSettings() {
   restrictContents(win.webContents, trustedSettings)
   win.on('closed', () => {
     settings = undefined
+    if (!chat) surfaces.closeAll()
   })
   awaitWindow(win)
   starting = 'RESOURCES'
@@ -221,6 +231,7 @@ async function showChat(url = service.url, restoring = false) {
   )
   win.on('closed', () => {
     if (chat === win) chat = undefined
+    if (!settings) surfaces.closeAll()
   })
   awaitWindow(win)
   try {
@@ -279,6 +290,18 @@ async function bootstrap() {
     if (!fromTop(event, settings, trustedSettings))
       throw new Error('Open Settings to manage accounts.')
     return accounts.invoke(method, params)
+  })
+  const computer = computerSettings({
+    BrowserWindow,
+    session,
+    resourcesPath,
+    shell,
+    systemPreferences,
+  })
+  ipcMain.handle('kea:computer', (event, method) => {
+    if (!fromTop(event, settings, trustedSettings))
+      throw new Error('Open Settings to check computer use.')
+    return computer(method)
   })
   starting = 'DRAFTS'
   workspace = await openWorkspace(app.getPath('userData'), safeStorage, (message) => {

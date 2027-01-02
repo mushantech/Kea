@@ -64,6 +64,8 @@ Kea retries a transient model connection failure up to five times. It retries th
 
 Approve for me and Full access require a local confirmation, apply to the running session and reset on exit. Model reviews can make mistakes. Local actions can read personal files and credentials available to your OS account. Project files, learned policies and model responses cannot grant permissions. macOS desktop input and capture depend on Accessibility and Screen Recording permissions. Linux uses X11, xdotool and ImageMagick.
 
+On desktop, try **Settings → Computer use → Run check** without a model. Ask Kea to work in a temporary background browser or a specific native app. Chat shows the steps and local execution time. See [computer use and OS permissions](docs/desktop.md#computer-use).
+
 On Windows the installer includes Git Bash for the two local modes. The initial mode is chat only unless an isolated environment is available. Offline Bash and Rust policy evaluation require the [optional WSL2 setup](docs/desktop.md#local-tools).
 
 Your provider receives the request, selected working context, tool outputs and any requested screenshots. Use a local provider with Offline tools for offline work. Keep credentials out of prompts.

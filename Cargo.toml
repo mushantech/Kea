@@ -1,7 +1,7 @@
 [package]
 name = "kea"
 description = "Local Rust agent with editable context, isolated Bash, and a versioned self-improvement harness"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.92"
 publish = false

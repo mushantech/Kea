@@ -7,19 +7,12 @@ const render = (svg) => new Resvg(svg).render().asPng()
 
 export async function artwork() {
   await mkdir(output, { recursive: true })
-  const original = await readFile(join(import.meta.dirname, '../../src/ui/kea.svg'), 'utf8')
-  await writeFile(join(output, 'kea.svg'), original)
-  const bird = original.slice(original.indexOf('>') + 1, original.lastIndexOf('</svg>'))
-  const icon =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">' +
-    '<defs><linearGradient id="paper" x2=".35" y2="1"><stop stop-color="#fffcf3"/><stop offset=".65" stop-color="#edfcfc"/><stop offset="1" stop-color="#c6f1f9"/></linearGradient>' +
-    '<filter id="depth" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="4"/></filter></defs>' +
-    '<rect x="24" y="30" width="208" height="208" rx="49" fill="#003c5e" opacity=".25" filter="url(#depth)"/>' +
-    '<rect x="24" y="24" width="208" height="208" rx="49" fill="url(#paper)" stroke="#fff" stroke-width="1.5"/>' +
-    '<g transform="translate(25 32) scale(.804)">' +
-    bird +
-    '</g></svg>'
+  const icon = await readFile(join(import.meta.dirname, 'kea.svg'), 'utf8')
+  await writeFile(join(output, 'kea.svg'), icon)
   await writeFile(join(output, 'icon.png'), render(icon))
+  // The Windows taskbar has less room for transparent margins than the Dock.
+  const compact = icon.replace('viewBox="0 0 256 256"', 'viewBox="16 16 224 224"')
+  await writeFile(join(output, 'windows.png'), render(compact))
   const installer =
     '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="380">' +
     '<defs><linearGradient id="dawn" x2="1" y2=".85"><stop stop-color="#f7f9fc"/><stop stop-color="#e2f5f9" offset="1"/></linearGradient></defs>' +

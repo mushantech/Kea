@@ -36,11 +36,12 @@ class Desktop(unittest.TestCase):
         self.access = "sandbox"
         self.start()
 
-    def start(self):
+    def start(self, allow_surface=False):
         self.process = subprocess.Popen(
             [CLI, "web", "--json", "--no-open", "--desktop", "--session", "demo",
              "--workspace", str(self.project)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, cwd=self.project, env={**os.environ, "KEA_HOME": str(self.home)})
+            stderr=subprocess.PIPE, text=True, cwd=self.project, env={**os.environ, "KEA_HOME": str(self.home),
+                "KEA_DESKTOP_SURFACE": "1" if allow_surface else "0"})
         self.addCleanup(self.close, self.process)
         first = self.control(self.cfg)
         self.assertEqual(first["kind"], "listening")
@@ -174,6 +175,70 @@ class Desktop(unittest.TestCase):
         self.assertEqual(len(self.seen), 1)
         self.send("New task")
         self.assertEqual(self.wait()["answer"], "Separate request.")
+
+    def test_cancel_destroys_background_target_and_late_frame_is_inert(self):
+        self.close(self.process)
+        self.start(allow_surface=True)
+        self.action("access", access="full")
+        self.replies.append(tool(call("computer", {"action":"browse","value":"https://test.invalid/"})))
+        ident = self.send("Open only the test board.")
+        request = self.response()
+        self.assertEqual(request["kind"], "surface")
+        self.assertEqual(request["command"]["action"], "browse")
+        self.assertNotIn(self.key, json.dumps(request))
+        self.assertNotIn("id", request["command"])
+        self.action("stop", id=ident)
+        self.assertEqual(self.response(), dict(kind="surface", window=request["window"], close=True))
+        self.wait()
+        self.process.stdin.write(json.dumps({"surfaceReply":request["id"], "result":{"text":"obsolete"}})+"\n")
+        self.process.stdin.flush()
+        self.assertEqual(self.control(self.cfg)["kind"], "updated")
+        self.assertNotIn("obsolete",json.dumps(self.snapshot()))
+        self.replies.extend([tool(call("computer", {"action":"observe","window":"web"})),text("New window needed.")])
+        self.send("Try to inspect the expired background window.")
+        done = self.wait()
+        self.assertEqual(done["answer"],"New window needed.")
+        self.assertIn("browse", self.seen[-1]["messages"][-1]["content"])
+
+    def test_computer_batch_is_authorized_as_one_exact_unit(self):
+        self.close(self.process)
+        self.start(allow_surface=True)
+        self.action("access", access="approve")
+        plan = {"action":"batch","window":"web","capture":True,"steps":[
+            {"action":"type","value":"synthetic"},
+            {"action":"key","value":"enter"},
+        ]}
+        self.replies.extend([tool(call("computer",plan)),verdict("deny"),text("Skipped.")])
+        self.send("Do not submit the order.")
+        entry = self.wait()
+        review = json.loads(self.seen[1]["messages"][1]["content"])
+        self.assertEqual(json.loads(review["proposal"]["function"]["arguments"]),plan)
+        self.assertEqual([e["allowed"] for e in entry["events"] if e["kind"]=="approval"],[False])
+        self.assertTrue(json.loads(self.seen[-1]["messages"][-1]["content"])["denied"])
+        self.assertEqual(self.control(self.cfg)["kind"],"updated")
+
+    def test_desktop_window_pixels_are_transient_and_steps_survive(self):
+        self.close(self.process)
+        self.start(allow_surface=True)
+        self.action("access", access="full")
+        self.replies.extend([tool(call("computer",{"action":"browse","capture":True,"value":"https://test.invalid/"})),text("Observed.")])
+        self.send("Look at the synthetic board.")
+        message = self.response()
+        self.assertEqual(message["kind"],"surface")
+        # Send a valid channel acknowledgement out of order while the frame is pending.
+        self.assertEqual(self.control(self.cfg)["kind"],"updated")
+        pixels = "/9j/aW1hZ2UtdGVzdA=="
+        reply = {"surfaceReply":message["id"],"result":{"window":"web","text":"Visible label","jpeg":pixels}}
+        closed = self.control(reply)
+        self.assertTrue(closed["close"])
+        self.assertEqual(closed["window"],message["window"])
+        entry=self.wait()
+        self.assertEqual(entry["answer"],"Observed.")
+        self.assertIn(pixels,json.dumps(self.seen[-1]["messages"][-1]))
+        self.assertNotIn(pixels,json.dumps(self.request("read/demo/original")))
+        self.assertNotIn(pixels,json.dumps(self.request("read/demo/context")))
+        for state in self.home.rglob("state.json"):
+            self.assertNotIn(pixels,state.read_text())
 
     def test_approval_sees_only_one_action_and_fails_closed(self):
         self.action("access", access="approve")

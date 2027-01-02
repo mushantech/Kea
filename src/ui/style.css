@@ -384,6 +384,22 @@ summary code {
   padding: 0;
   color: var(--muted);
 }
+summary .tool-target,
+summary .tool-time {
+  flex: none;
+  color: var(--muted);
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+summary .tool-time {
+  margin-inline-start: auto;
+}
+@media (max-width: 480px) {
+  summary .tool-target {
+    display: none;
+  }
+}
 summary i {
   font-style: normal;
   color: var(--muted);

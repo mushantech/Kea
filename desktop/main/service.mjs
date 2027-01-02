@@ -21,13 +21,13 @@ export function runtimeEnv(resources, base = process.env, platform = process.pla
 
 // The broker capability stays in the parent and its child's private input pipe.
 // The Rust host watches for EOF, including when Electron dies unexpectedly.
-export function localService(resources, onCrash, launch = spawn) {
+export function localService(resources, onCrash, launch = spawn, surfaces) {
   let active
   let selected
   function connect() {
     const exe = join(resources, 'bin', process.platform === 'win32' ? 'kea.exe' : 'kea')
     const child = launch(exe, ['web', '--json', '--no-open', '--desktop'], {
-      env: runtimeEnv(resources),
+      env: { ...runtimeEnv(resources), KEA_DESKTOP_SURFACE: surfaces ? '1' : '0' },
       cwd: resources,
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
@@ -43,6 +43,29 @@ export function localService(resources, onCrash, launch = spawn) {
         return
       }
       if (active !== session || !event) return
+      if (event.kind === 'surface' && surfaces && session.root) {
+        if (event.close === true) {
+          surfaces.close(event.window)
+        } else if (/^[0-9a-f]{32}$/.test(event.id)) {
+          // Separate IDs keep a late observation out of model selection ACKs.
+          const reply = (result) => {
+            if (active !== session || !child.stdin.writable) return
+            const message = JSON.stringify({ surfaceReply: event.id, result })
+            const line =
+              Buffer.byteLength(message) < 8 * 1024 * 1024 - 1
+                ? message
+                : JSON.stringify({
+                    surfaceReply: event.id,
+                    result: { error: 'Observation too large. Use observe without capture.' },
+                  })
+            child.stdin.write(line + '\n')
+          }
+          void surfaces
+            .run(event.window, event.command, session.root)
+            .then(reply, () => reply({ error: 'Check the page before repeating this action.' }))
+        }
+        return
+      }
       if (
         event.kind === 'selected' &&
         typeof event.channel === 'string' &&
@@ -74,6 +97,7 @@ export function localService(resources, onCrash, launch = spawn) {
         resolve()
         if (active !== session) return
         active = undefined
+        surfaces?.closeAll()
         session.pending?.reject(new Error(unavailable))
         if (session.root) onCrash()
       }),
@@ -128,6 +152,7 @@ export function localService(resources, onCrash, launch = spawn) {
     const session = active
     if (!session) return
     active = undefined
+    surfaces?.closeAll()
     session.pending?.reject(new Error(unavailable))
     session.child.stdin.end()
     const force = setTimeout(() => session.child.kill('SIGKILL'), 5000)

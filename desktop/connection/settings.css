@@ -226,7 +226,8 @@ nav button {
   color: var(--muted);
   white-space: nowrap;
 }
-nav button[aria-current='page'] {
+nav button[aria-current='page'],
+nav button[aria-current='page']:not(:disabled):hover {
   background: var(--selected);
   color: var(--active);
   font-weight: 600;
@@ -608,7 +609,7 @@ progress {
   }
   .brand img {
     width: 32px;
-    height: 30px;
+    height: 32px;
   }
   nav {
     display: flex;
@@ -728,5 +729,101 @@ progress {
   }
   #configure .end {
     flex-wrap: wrap;
+  }
+}
+
+#computer .entry {
+  padding: 17px 18px;
+  gap: 14px;
+}
+#computer .entry button {
+  flex: none;
+}
+#computer .entry button svg {
+  width: 14px;
+  height: 14px;
+}
+#computer .cu-copy {
+  flex: 1;
+  min-width: 0;
+}
+#computer .cu-copy strong {
+  font-size: 14px;
+}
+.cu-copy p,
+.cu-foot,
+#cu-state,
+#computer-result {
+  font-size: 13px;
+  line-height: 1.55;
+}
+.cu-copy p {
+  margin: 4px 0 0;
+}
+.cu-foot {
+  margin-top: 12px;
+}
+#cu-state {
+  color: var(--muted);
+}
+#computer-result {
+  padding: 12px 18px;
+  font-variant-numeric: tabular-nums;
+}
+#computer-result[data-pass='true'] {
+  background: var(--selected);
+  color: var(--active);
+}
+#computer-result[data-pass='false'] {
+  color: var(--error);
+}
+.cu-symbol {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  background: var(--selected);
+  color: var(--active);
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+}
+.cu-symbol svg {
+  width: 23px;
+  height: 23px;
+}
+@media (max-width: 670px) {
+  nav button {
+    padding-inline: 7px;
+    gap: 5px;
+  }
+  nav svg {
+    display: none;
+  }
+  .cu-symbol {
+    display: none;
+  }
+  #computer .entry {
+    flex-wrap: wrap;
+    padding: 14px;
+    gap: 10px;
+  }
+  #cu-mac .cu-copy {
+    flex-basis: 100%;
+  }
+  #cu-mac button {
+    margin-left: auto;
+  }
+}
+@media (max-width: 450px) {
+  nav {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+  nav button {
+    justify-content: center;
+  }
+  #computer .cu-copy {
+    flex-basis: 100%;
   }
 }

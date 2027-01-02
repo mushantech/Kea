@@ -13,7 +13,7 @@ function packet(delta, finish_reason = null) {
 function answer(res, content) {
   res.end(packet({ content }, 'stop') + 'data: [DONE]\n\n')
 }
-function reply(i, body, res) {
+function reply(i, body, res, board) {
   res.setHeader('Content-Type', 'text/event-stream')
   if (i === 1) return res.end(packet({ content: 'First attempt' }))
   if (i === 2) return answer(res, 'Welcome back.')
@@ -52,11 +52,55 @@ function reply(i, body, res) {
     const status = JSON.parse(body.messages.at(-1).content)
     assert.equal(status.backend, process.platform === 'win32' ? 'Windows' : 'macOS')
     assert(!status.jpeg)
+    assert.equal(status.backgroundWeb, true)
+    assert(Number.isFinite(status.elapsedMs))
     return answer(res, 'System status checked.')
   }
   if (i === 8) return check('continue', 'Summarize the test result.')
   if (i === 9) return answer(res, 'Bash and Git verified.')
   if (i === 10) return check('complete', 'Local tools have been verified.')
+  if (i === 11) {
+    const tool = body.tools.find((item) => item.function.name === 'computer')
+    assert(tool.function.parameters.properties.action.enum.includes('browse'))
+    return command('computer', { action: 'browse', value: board })
+  }
+  if (i === 12 || i === 14) {
+    const record = JSON.parse(body.messages[1].content)
+    const plan = JSON.parse(record.proposal.function.arguments)
+    if (i === 14) {
+      assert.equal(plan.action, 'batch')
+      assert.equal(plan.steps.length, 3)
+      assert.equal(plan.capture, true)
+    }
+    return check('approve', 'Authorized sample form.')
+  }
+  if (i === 13) {
+    const page = JSON.parse(body.messages.at(-1).content)
+    assert.equal(page.window, 'web')
+    assert.equal(page.controls.length, 3)
+    assert(!page.jpeg)
+    const [field, option, button] = page.controls
+    return command('computer', {
+      action: 'batch',
+      window: 'web',
+      capture: true,
+      steps: [
+        { action: 'fill', element: field.element, value: 'Test 蓝鹦鹉' },
+        { action: 'click', x: option.x, y: option.y },
+        { action: 'press', element: button.element },
+      ],
+    })
+  }
+  if (i === 15) {
+    const picture = body.messages.at(-1).content.at(-1).image_url.url
+    assert(picture.startsWith('data:image/jpeg;base64,/9j/'))
+    const result = JSON.parse(body.messages.at(-2).content)
+    assert.equal(result.completed, 3)
+    assert(!result.jpeg)
+    assert.match(result.text, /Confirmed once/)
+    return answer(res, 'Form confirmed once.')
+  }
+  if (i === 16) return check('complete', 'The three actions were verified.')
   assert(!body.tools)
   assert.equal(body.messages.length, 1)
   answer(res, 'Intentional miss for a local diagnostic.')
@@ -82,7 +126,38 @@ async function ui({ start, user, api, key, calls, discovery }) {
       !JSON.stringify(await page.evaluate(() => window.keaDesktop.invoke('state'))).includes(key),
     )
     console.log('Found the CC Switch fixture without sending any requests.')
+    await page.locator('.brand img').evaluate(async (icon) => {
+      await icon.decode()
+      if (!icon.naturalWidth || icon.naturalWidth !== icon.naturalHeight)
+        throw new Error('The desktop icon is missing or distorted.')
+    })
     await capture(page, 'desktop-start')
+    await page.locator('[data-tab="computer"]').click()
+    if (process.platform === 'darwin') {
+      await page.locator('#cu-mac:visible').waitFor()
+      assert.match(await page.locator('#screen-status').innerText(), /Allowed|Permission needed/)
+    } else await page.getByText(/current Windows desktop/).waitFor()
+    await page.locator('#computer-test').click()
+    const verdict = page.locator('#computer-result[data-pass]')
+    await verdict.waitFor({ timeout: 25000 })
+    assert.equal(await verdict.getAttribute('data-pass'), 'true', await verdict.innerText())
+    await capture(page, 'desktop-computer')
+    const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+    await page.setViewportSize({ width: 560, height: 480 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    assert(
+      await page.evaluate(() => {
+        const pane = document.querySelector('main')
+        return document.body.scrollWidth <= innerWidth && pane.scrollWidth <= pane.clientWidth
+      }),
+    )
+    await capture(page, 'desktop-computer-narrow')
+    await page.setViewportSize(size)
+    await page.emulateMedia({ colorScheme: null })
+    assert.equal(calls(), 0)
+    assert.equal(discovery(), 0)
+    console.log('Computer use settings, permission readout and local input + screenshot check OK.')
+    await page.locator('[data-tab="connections"]').click()
     await page.locator('#add-api').click()
     await page.locator('#api-label').fill('My model')
     await page.locator('#api-base').fill(api)
@@ -156,6 +231,18 @@ async function ui({ start, user, api, key, calls, discovery }) {
     assert.equal(calls(), 10)
     await capture(view, 'desktop-persistent')
     console.log('Local Bash, Git, desktop status, per-tool approvals and Persistent checks OK.')
+    await frame.locator('#input:enabled').fill('Fill and verify the local sample form once.')
+    await frame.locator('#input').press('Enter')
+    await frame.getByText('Form confirmed once.', { exact: true }).waitFor({ timeout: 30000 })
+    await frame.getByText('Goal checked', { exact: true }).nth(1).waitFor()
+    assert.equal(calls(), 16)
+    const sequence = frame.locator('summary').filter({ hasText: 'fill → click → press' })
+    await sequence.waitFor()
+    assert.match(await sequence.innerText(), /3 steps · [\d,]+ ms/)
+    await capture(view, 'computer-chat')
+    console.log(
+      'Background browser, scoped labels, reviewed batch, screenshot and submission verified.',
+    )
     await frame.locator('#input').fill('A draft to recover')
     await view.waitForFunction(
       async () =>
@@ -169,7 +256,7 @@ async function ui({ start, user, api, key, calls, discovery }) {
     await frame.getByText('Welcome back.', { exact: true }).waitFor()
     await frame.locator('#access[data-mode="sandbox"]').waitFor()
     assert.equal(await frame.locator('#input').inputValue(), 'A draft to recover')
-    assert.equal(calls(), 10)
+    assert.equal(calls(), 16)
     console.log(
       'Recovered from an unexpected service exit without restoring privileges or running tools.',
     )
@@ -184,10 +271,10 @@ async function ui({ start, user, api, key, calls, discovery }) {
     await next.locator('#seed').fill('installed-probe')
     await next.locator('#reasoning').click()
     await next.locator('#reports .review').waitFor({ timeout: 45000 })
-    assert.equal(calls(), 16)
+    assert.equal(calls(), 22)
     await next.locator('#fingerprint').click()
     await next.locator('#reports .inconclusive').waitFor({ timeout: 45000 })
-    assert.equal(calls(), 19)
+    assert.equal(calls(), 25)
     await frame.locator('#model[title*="paused"]').waitFor()
     await capture(next, 'desktop-checks')
     console.log(
@@ -222,7 +309,7 @@ async function ui({ start, user, api, key, calls, discovery }) {
     await frame.locator('.chat[data-id="default"] .chat-link').click()
     await frame.getByText('Welcome back.', { exact: true }).waitFor()
     assert.equal(await frame.locator('#input').inputValue(), 'A draft to recover')
-    assert.equal(calls(), 19)
+    assert.equal(calls(), 25)
     await view.frameLocator('iframe').locator('#access[data-mode="sandbox"]').waitFor()
     console.log('Relaunch preserved the conversation without replay.')
   } finally {

@@ -16,6 +16,11 @@
       <symbol id="channels" viewBox="0 0 24 24">
         <path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5" />
       </symbol>
+      <symbol id="monitor" viewBox="0 0 24 24">
+        <rect x="2" y="3.5" width="20" height="14" rx="2.5" />
+        <path d="M12 17.5v3M8 20.5h8M7 10.5l2.5 2.5 5-5" />
+      </symbol>
+      <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11" /></symbol>
       <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5" /></symbol>
       <symbol id="sprout" viewBox="0 0 24 24">
         <path
@@ -46,7 +51,7 @@
     </svg>
     <aside>
       <div class="brand">
-        <img src="../build/generated/kea.svg" width="40" height="38" alt="" /><strong>Kea</strong>
+        <img src="../build/generated/kea.svg" width="40" height="40" alt="" /><strong>Kea</strong>
       </div>
       <div class="section-title">Settings</div>
       <nav aria-label="Settings">
@@ -55,6 +60,9 @@
         </button>
         <button data-tab="checks">
           <svg><use href="#pulse" /></svg>Model checks
+        </button>
+        <button data-tab="computer">
+          <svg><use href="#monitor" /></svg>Computer use
         </button>
         <button data-tab="learning">
           <svg><use href="#sprout" /></svg>Learning
@@ -177,6 +185,72 @@
               <div class="row section"><h2>Recent results</h2></div>
               <div id="reports"></div>
             </div>
+          </section>
+          <section id="computer" hidden>
+            <header>
+              <h1>Computer use</h1>
+              <p>
+                Choose <strong>Approve for me</strong> or <strong>Full access</strong> below the
+                chat box to use these tools for a session.
+              </p>
+            </header>
+            <div class="row section"><h2>Background browser</h2></div>
+            <div class="list">
+              <div class="entry">
+                <div class="cu-symbol">
+                  <svg><use href="#monitor" /></svg>
+                </div>
+                <div class="cu-copy">
+                  <strong>Try a sample form</strong>
+                  <p>
+                    Fill a field, select an item and check the result. Runs locally with sample data
+                    and no model calls.
+                  </p>
+                </div>
+                <button id="computer-test">Run check</button>
+              </div>
+              <div id="computer-result" role="status" hidden></div>
+            </div>
+            <p class="cu-foot">
+              Each task starts with a separate browser window. It runs in the background and does
+              not use cookies from your personal browser.
+            </p>
+            <div class="row section">
+              <h2 id="cu-platform">Desktop apps</h2>
+              <button class="quiet" id="cu-refresh">
+                <svg><use href="#reload" /></svg> Recheck
+              </button>
+            </div>
+            <div id="cu-state" role="status">Checking local access…</div>
+            <div id="cu-mac" class="list" hidden>
+              <div class="entry">
+                <div class="cu-copy">
+                  <strong>Accessibility</strong>
+                  <p>Read controls, click, type and drag in native apps.</p>
+                </div>
+                <span class="tag" id="input-status"></span>
+                <button id="cu-input">
+                  Open settings <svg><use href="#external" /></svg>
+                </button>
+              </div>
+              <div class="entry">
+                <div class="cu-copy">
+                  <strong>Screen recording</strong>
+                  <p>Capture the selected window or display for visual tasks.</p>
+                </div>
+                <span class="tag" id="screen-status"></span>
+                <button id="cu-screen">
+                  Open settings <svg><use href="#external" /></svg>
+                </button>
+              </div>
+            </div>
+            <p class="cu-foot" id="cu-hint" hidden>
+              Enable Kea in macOS System Settings, then quit and reopen Kea if needed.
+            </p>
+            <p class="cu-foot">
+              Requested screenshots and control labels go to the selected model provider. Close
+              sensitive content before starting a desktop task.
+            </p>
           </section>
           <section id="learning" hidden>
             <header>

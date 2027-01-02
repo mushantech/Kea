@@ -75,6 +75,7 @@ impl Task<'_> {
         ctx.advice = runtime.advice.take();
         let available = self.connection.available_tools();
         let mut seen = BTreeSet::new();
+        let mut surface = crate::config::desktop::surface::Window::default();
         if self.options.resume.is_some() {
             evidence.resume(&mut ctx, &mut seen)?;
             runtime.resume(&evidence.working["policy"], &mut ctx);
@@ -207,7 +208,17 @@ impl Task<'_> {
                     event["action"] = json!(op.label());
                 }
                 if let Action::Computer(plan) = &action {
-                    event["action"] = json!(plan.action);
+                    event["action"] = json!(plan.action());
+                    if plan.web() {
+                        event["target"] = json!("web");
+                    } else if plan.window.is_some() {
+                        event["target"] = json!("window");
+                    }
+                    if !plan.steps.is_empty() {
+                        // Summarize the batch without duplicating typed text in the timeline.
+                        event["steps"] =
+                            json!(plan.steps.iter().map(|s| &s.action).collect::<Vec<_>>());
+                    }
                 }
                 let denied = if self.options.approve {
                     feed.emit(json!({"kind":"review","turn":step,"purpose":"permission","index":index,"name":name}));
@@ -263,7 +274,9 @@ impl Task<'_> {
                         }
                         other => {
                             let result = match other {
-                                Action::Computer(plan) => computer::run(&self.ws, &plan).await,
+                                Action::Computer(plan) => {
+                                    computer::run(&self.ws, &plan, &mut surface).await
+                                }
                                 Action::Harness(super::harness::Action::Evolve { .. })
                                     if self.connection.guarded() =>
                                 {

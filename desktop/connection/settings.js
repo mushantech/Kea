@@ -104,12 +104,86 @@ function tab(name) {
     else b.removeAttribute('aria-current')
   }
   document.querySelector('main').scrollTop = 0
+  if (name === 'computer') void checkAccess()
 }
 for (const b of all('[data-tab]')) b.onclick = () => tab(b.dataset.tab)
 $('add-from-check').onclick = () => tab('connections')
 $('go-checks').onclick = () => tab('checks')
 $('start-chat').onclick = () => act('start', { id: state.active })
 $('scan').onclick = () => act('scan')
+let checkingAccess = false
+async function checkAccess() {
+  if (checkingAccess || $('computer').hidden) return
+  checkingAccess = true
+  $('cu-refresh').disabled = true
+  try {
+    const info = await host.computer('status')
+    $('cu-mac').hidden = !info.mac
+    $('cu-platform').textContent = info.mac ? 'macOS permissions' : 'Desktop apps'
+    text(
+      $('cu-state'),
+      info.mac
+        ? ''
+        : 'Kea uses the current Windows desktop. Keep the session unlocked. Elevated windows may not accept input.',
+    )
+    if (info.mac) {
+      const input = info.input && info.accessibility
+      for (const [id, ready] of [
+        ['input', input],
+        ['screen', info.screen],
+      ]) {
+        const tag = $(id + '-status')
+        tag.textContent = ready ? 'Allowed' : 'Permission needed'
+        tag.classList.toggle('active', ready)
+      }
+      $('cu-hint').hidden = input && info.screen
+    }
+  } catch {
+    $('cu-mac').hidden = true
+    text($('cu-state'), 'Unable to read permissions. Reopen Kea and choose Recheck.')
+  } finally {
+    checkingAccess = false
+    $('cu-refresh').disabled = false
+  }
+}
+$('cu-refresh').onclick = checkAccess
+window.addEventListener('focus', checkAccess)
+for (const kind of ['input', 'screen']) {
+  $('cu-' + kind).onclick = async () => {
+    try {
+      await host.computer(kind)
+      await checkAccess()
+    } catch {
+      text($('cu-state'), 'Open System Settings → Privacy & Security, enable Kea and return here.')
+    }
+  }
+}
+$('computer-test').onclick = async () => {
+  const button = $('computer-test')
+  const report = $('computer-result')
+  button.disabled = true
+  delete report.dataset.pass
+  text(report, 'Checking the sample form…')
+  try {
+    const result = await host.computer('test')
+    if (!Number.isFinite(result.startup) || !Number.isFinite(result.elapsed)) throw Error()
+    report.dataset.pass = 'true'
+    text(
+      report,
+      'Passed · Window opened in ' +
+        result.startup +
+        ' ms · Three actions and a screenshot in ' +
+        result.elapsed +
+        ' ms',
+    )
+  } catch {
+    report.dataset.pass = 'false'
+    text(report, 'The check did not finish. Reopen Kea and run the check again.')
+  } finally {
+    button.disabled = false
+  }
+}
+
 function selection() {
   $('import-bar').hidden = !state.cc.items.some((c) => c.action === 'import' && !saved(c.id))
   $('selection').textContent = marked.size

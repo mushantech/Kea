@@ -125,7 +125,9 @@ impl Transcript {
             "tool" => {
                 let name = text(&e["name"]);
                 self.progress = format!("Running {name}");
-                let script = if e["script"].is_string() {
+                let script = if let Some(parts) = e["steps"].as_array() {
+                    parts.iter().map(text).collect::<Vec<_>>().join(" → ")
+                } else if e["script"].is_string() {
                     text(&e["script"])
                 } else {
                     text(&e["action"])
@@ -142,7 +144,13 @@ impl Transcript {
                     ..
                 }) = self.items.last_mut()
                 {
-                    *result = Some((e["ok"] == true, output(e)));
+                    let mut detail = output(e);
+                    if e["name"] == "computer"
+                        && let Some(ms) = e["output"]["elapsedMs"].as_u64()
+                    {
+                        detail = format!("{ms} ms · {detail}");
+                    }
+                    *result = Some((e["ok"] == true, detail));
                     self.cache.truncate(self.items.len() - 1);
                 }
                 self.progress = "Reading results".into();

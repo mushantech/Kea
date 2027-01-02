@@ -70,6 +70,12 @@ if (( bundle )); then
     replace_dir rust
   fi
 fi
+if [[ "$(uname -s)" == Darwin ]]; then
+  xcrun swiftc -O -file-prefix-map "$PWD=." src/agent/sandbox/computer/macOS/*.swift -o "$stage/kea-input"
+  printf '%s\n' '{"action":"status"}' | "$stage/kea-input" >/dev/null
+  install -m 700 "$stage/kea-input" "$runtime/bin/.kea-input-$$"
+  mv -f "$runtime/bin/.kea-input-$$" "$runtime/bin/kea-input"
+fi
 if (( browser )); then
   command -v node >/dev/null && command -v npm >/dev/null || {
     echo 'The browser extension needs Node.js and npm.' >&2; exit 1; }

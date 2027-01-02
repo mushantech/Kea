@@ -206,7 +206,11 @@ function tool(event) {
   }
   summary.append(state, element('b', names[event.name] || event.name))
   if (event.scope) summary.append(element('span', event.scope))
-  const script = event.script || event.action
+  const script = Array.isArray(event.steps)
+    ? event.steps.join(' → ')
+    : event.script || event.action
+  if (event.name === 'computer' && event.target)
+    summary.append(element('span', event.target === 'web' ? 'Web' : 'Window', 'tool-target'))
   if (script) summary.append(element('code', script.split('\n')[0]))
   widget.append(summary)
   if (script) widget.append(element('pre', script))
@@ -221,6 +225,13 @@ function result(event) {
   if (!item) return
   item.state.textContent = event.ok ? '✓' : '×'
   item.widget.dataset.ok = String(event.ok)
+  if (event.name === 'computer' && Number.isFinite(event.output?.elapsedMs)) {
+    const { elapsedMs, completed } = event.output
+    const count = completed > 0 ? completed + (completed === 1 ? ' step · ' : ' steps · ') : ''
+    item.widget.querySelector('summary').append(
+      element('span', count + elapsedMs.toLocaleString() + ' ms', 'tool-time'),
+    )
+  }
   item.widget.append(element('pre', output(event.output)))
   item.widget.open = !event.ok
   updateBash(item.widget.parentElement)
