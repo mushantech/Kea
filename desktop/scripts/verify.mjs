@@ -254,19 +254,21 @@ async function launch(exe) {
             .filter((row) => row && +row[2] === child.pid && row[3].endsWith('/bin/kea'))
             .map((row) => row[1] + ' ' + row[3])
             .join('\n')
+        const normalized = (name) =>
+          windows ? name.toLowerCase() : name.replace(/^\/var\//, '/private/var/')
         const matches = rows
           .trim()
           .split(/\r?\n/)
           .map((line) => line.match(/^(\d+)\s+(.+)$/))
-          .filter(Boolean)
-        assert.equal(matches.length, 1, 'Expected one Kea worker in the test app.')
-        const [, pid, file] = matches[0]
-        const normalized = (name) =>
-          windows ? name.toLowerCase() : name.replace(/^\/var\//, '/private/var/')
-        assert(
-          normalized(file) === normalized(expected),
-          'Worker is outside this disposable installation.',
+          // Windows Electron renderers have the same process name as the
+          // worker. Only the exact resources/bin executable belongs here.
+          .filter((row) => row && normalized(row[2]) === normalized(expected))
+        assert.equal(
+          matches.length,
+          1,
+          'Expected one isolated service at the installed worker path.',
         )
+        const [, pid] = matches[0]
         assert(child.exitCode === null)
         process.kill(Number(pid), 'SIGKILL')
       },

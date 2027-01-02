@@ -140,8 +140,7 @@ async function ui({ start, user, api, key, calls, discovery }) {
     const reconnected = view.waitForEvent('framenavigated', {
       predicate: (f) => f === view.mainFrame() && /^http:/.test(f.url()),
     })
-    app.crashService()
-    await reconnected
+    await Promise.all([reconnected, Promise.resolve().then(() => app.crashService())])
     await frame.getByText('Welcome back.', { exact: true }).waitFor()
     await frame.locator('#access[data-mode="sandbox"]').waitFor()
     assert.equal(await frame.locator('#input').inputValue(), 'A draft to recover')
