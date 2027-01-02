@@ -1,5 +1,7 @@
 """Project/global tools, including arbitrary source not known to Kea."""
 import json
+import subprocess
+import sys
 import unittest
 import test_cli as cli
 
@@ -42,6 +44,30 @@ example-helper"""
             self.assertNotIn("name", tools["install_tool"]["parameters"]["properties"])
             self.assertIn("KEA_GLOBAL_TOOLS",json.dumps(seen[0]))
             self.assertEqual(list(self.work.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Apple developer tools")
+    def test_apple_python_and_linked_project_command_respect_sandbox(self):
+        probe = subprocess.run(["/usr/bin/xcrun","--find","python3"], capture_output=True)
+        if probe.returncode:
+            self.skipTest("No Apple Python installed")
+        outside = self.parent / "private.txt"
+        outside.write_text("private fixture")
+        script = """set -eu
+printf '%s\\n' '#!/bin/bash' 'echo local-script' > "$KEA_PROJECT_TOOLS/bin/tool-v1"
+chmod 700 "$KEA_PROJECT_TOOLS/bin/tool-v1"
+ln -s tool-v1 "$KEA_PROJECT_TOOLS/bin/my-command"
+my-command
+python3 -c 'import json,sqlite3; print(json.loads("[42]")[0])'
+ln -s ../private.txt test-link
+if cat test-link 2>/dev/null; then exit 13; fi
+rm test-link
+"""
+        with cli.gateway(self.key, [cli.tool(cli.call("bash", {"script":script})),cli.text("ok")]) as (url, _):
+            self.configure(url)
+            records = self.cli("--offline","-w",self.work,"run","Check tools")
+            event = next(e for e in records if e["kind"]=="result")
+            self.assertTrue(event["ok"],event["output"]["stderr"])
+            self.assertEqual(event["output"]["stdout"], "local-script\n42\n")
 
     def test_trusted_rust_tool_can_query_model_without_key_or_parent_context(self):
         rust = r"""set -eu

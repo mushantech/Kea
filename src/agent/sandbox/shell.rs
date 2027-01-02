@@ -116,6 +116,29 @@ fn output(rx: Capture) -> Result<(String, bool)> {
 }
 
 #[cfg(target_os = "macos")]
+fn apple_toolchain() -> Option<(&'static std::path::Path, &'static std::path::Path)> {
+    use std::{path::PathBuf, sync::LazyLock};
+    fn developer_path(args: &[&str]) -> Option<PathBuf> {
+        let result = Command::new("/usr/bin/xcrun")
+            .env_clear()
+            .args(args)
+            .output()
+            .ok()?;
+        if !result.status.success() {
+            return None;
+        }
+        PathBuf::from(String::from_utf8(result.stdout).ok()?.trim())
+            .canonicalize()
+            .ok()
+    }
+    // Missing optional build tools must not prevent Bash or Git from starting.
+    static SDK: LazyLock<Option<PathBuf>> = LazyLock::new(|| developer_path(&["--show-sdk-path"]));
+    static CLANG: LazyLock<Option<PathBuf>> =
+        LazyLock::new(|| developer_path(&["--find", "clang"]));
+    Some((SDK.as_deref()?, CLANG.as_deref()?.parent()?))
+}
+
+#[cfg(target_os = "macos")]
 fn command(ws: &Workspace) -> Result<Command> {
     use rustix::process::getuid;
     let count = Command::new("/bin/ps")
@@ -171,34 +194,40 @@ fn command(ws: &Workspace) -> Result<Command> {
     // git and node canonicalize each component of their read-only roots.
     // Allow stat on those exact ancestors, never directory listings.
     let mut profile = include_str!("macos.sb").to_owned();
-    if let Some(runtime) = workspace::rust_runtime() {
-        fn developer_path(args: &[&str]) -> Result<std::path::PathBuf> {
-            let result = Command::new("/usr/bin/xcrun")
-                .env_clear()
-                .args(args)
-                .output()?;
-            if !result.status.success() {
-                return Err(ISOLATION);
-            }
-            std::path::PathBuf::from(String::from_utf8_lossy(&result.stdout).trim())
-                .canonicalize()
-                .map_err(|_| ISOLATION)
-        }
-        // All offline probes use the same read-only toolchain. Resolve its
-        // paths once per process instead of launching xcrun twice per case.
-        use std::{path::PathBuf, sync::LazyLock};
-        static SDK: LazyLock<Result<PathBuf>> =
-            LazyLock::new(|| developer_path(&["--show-sdk-path"]));
-        static CLANG: LazyLock<Result<PathBuf>> =
-            LazyLock::new(|| developer_path(&["--find", "clang"]));
-        let sdk = SDK.as_ref().map_err(|_| ISOLATION)?;
-        let clang = CLANG.as_ref().map_err(|_| ISOLATION)?;
-        let bin = clang.parent().ok_or(INVALID)?;
+    // Only the Python framework shipped alongside Apple's developer tools.
+    // Resolving the whole interpreter search path would expose private packages.
+    static PYTHON: std::sync::LazyLock<Option<std::path::PathBuf>> =
+        std::sync::LazyLock::new(|| {
+            let bin = GIT.parent()?;
+            let interpreter = bin.join("python3").canonicalize().ok()?;
+            let framework = interpreter
+                .ancestors()
+                .find(|p| p.ends_with("Python3.framework"))?;
+            let developer = bin.parent()?.parent()?;
+            (framework == developer.join("Library/Frameworks/Python3.framework"))
+                .then(|| framework.to_path_buf())
+        });
+    if let Some(framework) = PYTHON.as_ref() {
+        cmd.arg("-D")
+            .arg(format!("PYTHON={}", framework.display()))
+            .arg("-D")
+            .arg(format!("PYTHON_LINK={}", git_dir.join("python3").display()));
+        profile.push_str(
+            r#"
+(allow file-read* file-map-executable process-exec (subpath (param "PYTHON")) (literal (param "PYTHON_LINK")))
+"#,
+        );
+        cmd.env("PYTHONNOUSERSITE", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+    }
+    if let Some(runtime) = workspace::rust_runtime()
+        && let Some((sdk, bin)) = apple_toolchain()
+    {
         let cc_lib = bin.parent().ok_or(INVALID)?.join("lib");
         for (name, p) in [
             ("CC_LIB", cc_lib.as_path()),
             ("RUST", runtime.as_path()),
-            ("SDK", sdk.as_path()),
+            ("SDK", sdk),
             ("CC", bin),
         ] {
             cmd.arg("-D").arg(format!("{name}={}", p.display()));
@@ -255,8 +284,9 @@ fn command(ws: &Workspace) -> Result<Command> {
         cmd.env("GIT_SSL_CAINFO", "/private/etc/ssl/cert.pem")
             .env("CURL_CA_BUNDLE", "/private/etc/ssl/cert.pem");
     }
-    let ancestors = [&libraries, &ws.work, &ws.tools, &ws.scratch]
+    let ancestors = [&libraries, &ws.work, &ws.tools, &ws.scratch, &*GIT]
         .into_iter()
+        .chain(PYTHON.iter())
         .chain(ws.ui.iter())
         .chain(
             ws.extensions

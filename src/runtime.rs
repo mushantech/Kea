@@ -35,7 +35,10 @@ pub(crate) fn rust() -> Option<PathBuf> {
             return Some(root);
         }
         // Keep the rustup proxy name when resolving the active toolchain.
-        let p = env::split_paths(&env::var_os("PATH")?)
+        // Finder and Windows Start may not inherit the terminal's rustup PATH.
+        let user_bin = env::home_dir().map(|home| home.join(".cargo/bin"));
+        let p = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+            .chain(user_bin)
             .filter(|d| d.is_absolute())
             .map(|d| d.join(format!("rustc{}", env::consts::EXE_SUFFIX)))
             .find(|p| p.is_file())?;

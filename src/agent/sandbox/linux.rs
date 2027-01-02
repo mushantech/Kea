@@ -140,6 +140,7 @@ pub(in crate::agent) fn command(ws: &Workspace, unit: &str, timeout: Duration) -
         "echo",
         "expr",
         "ls",
+        "ln",
         "mkdir",
         "mv",
         "pwd",
