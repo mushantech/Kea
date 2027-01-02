@@ -132,6 +132,7 @@ window.kea = (() => {
     history: (session) => call('original', { session }),
     context: (session) => call('context', { session }),
     checkpoint: ({ at, session }) => call('checkpoint', { at, session }),
+    resume: (from, operation = id()) => call('resume', { from, operation }),
     setContext: ({ version, items, operation = id() }) =>
       call('setContext', { version, items, operation }),
     create: ({ parent = null, operation = id() } = {}) => call('new', { parent, operation }),
@@ -150,6 +151,8 @@ window.kea = (() => {
     download: (path) => call('downloadFile', { path }),
   })
   const settings = Object.freeze({
+    open: () => call('openSettings'),
+    setWork: (value) => call('setWork', { value }),
     models: () => call('models'),
     selectModel: (value) => call('setModel', { value }),
     setEffort: (value) => call('setEffort', { value }),
@@ -159,6 +162,7 @@ window.kea = (() => {
     choose: ({ carry = false } = {}) => call('chooseFolder', { carry }),
   })
   const ui = Object.freeze({
+    openExternal: (url) => call('openExternal', { url }),
     subscribe(fn) {
       workspaceListeners.add(fn)
       connect()
@@ -214,6 +218,7 @@ window.kea = (() => {
       post({ kind: 'send', text, id: key })
       return key
     },
+    retry: (id, ticket) => call('retry', { id, ticket }),
     stop(id) {
       post({ kind: 'stop', id })
     },

@@ -679,3 +679,68 @@ details pre {
   height: auto;
   margin: auto;
 }
+
+.work-note {
+  display: flex;
+  gap: 9px;
+  align-items: baseline;
+  margin: 10px 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.work-note strong {
+  flex: none;
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 580;
+}
+.work-note.warning strong {
+  color: var(--warn);
+}
+.resume-work {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 8px 13px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  margin-top: 10px;
+}
+.resume-work:hover {
+  background: var(--tint);
+}
+
+#retry-now {
+  font: inherit;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  padding: 4px;
+  white-space: nowrap;
+}
+#retry-now:not(:disabled):hover {
+  text-decoration: underline;
+}
+#progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.interrupted-stream {
+  color: var(--muted);
+  font-size: 13px;
+  border-left: 2px solid var(--line);
+  margin: 10px 0;
+  padding-left: 11px;
+}
+.interrupted-stream summary {
+  cursor: pointer;
+}

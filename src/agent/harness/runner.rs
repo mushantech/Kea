@@ -2,10 +2,11 @@
 //! Never run a candidate in the account process, reuse an evaluation workspace,
 //! pass labels on stdin, or mount user projects, Git history or credentials.
 use super::{Fields, Workspace};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     time::Duration,
 };
 
@@ -52,15 +53,9 @@ impl Program {
             ),
             15,
         )?;
-        let bin = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(ws.scratch.join("runner"))
-            .map_err(|_| "No Rust executable was produced.")?;
+        let bin = crate::storage::open_plain(&ws.scratch.join("runner"), 4 * 1024 * 1024)
+            .map_err(|_| "Rust executable missing, too large or invalid.")?;
         let info = bin.metadata().map_err(|_| "Unreadable Rust executable.")?;
-        if !info.is_file() || info.nlink() != 1 || info.len() > 4 * 1024 * 1024 {
-            return Err("Rust executable too large or invalid.".into());
-        }
         let mut bytes = Vec::new();
         bin.take(info.len())
             .read_to_end(&mut bytes)
@@ -69,10 +64,12 @@ impl Program {
     }
     fn worker(&self) -> Trial<Workspace> {
         let ws = fresh()?;
-        OpenOptions::new()
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(0o500);
+        options
             .create_new(true)
             .write(true)
-            .mode(0o500)
             .open(ws.tools.join("kea-method"))
             .and_then(|mut f| f.write_all(&self.0))
             .map_err(|_| "Cannot install isolated method.")?;

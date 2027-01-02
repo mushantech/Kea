@@ -52,6 +52,7 @@
 }
 .quick button,
 #archive,
+#settings,
 #searchField,
 .empty-folder {
   width: 100%;
@@ -218,10 +219,16 @@
 #side .more:hover {
   background: var(--surface);
 }
+#settings,
 #archive {
   color: var(--muted);
   font-size: 13.5px;
   margin-top: 12px;
+}
+#settings {
+  flex: none;
+  margin-top: 8px;
+  color: var(--ink);
 }
 #none,
 #old p {

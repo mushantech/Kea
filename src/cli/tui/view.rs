@@ -129,10 +129,17 @@ pub(super) fn draw(f: &mut Frame, app: &mut App, p: &Theme) {
         .min(104);
     let x = (a.width - w) / 2;
     let access = app.access.label();
-    let danger = app.access == Access::Full;
+    let danger = matches!(app.access, Access::Full | Access::Approve);
     let top = Line::from(vec![
         Span::styled("✦ ", p.accent),
-        Span::styled("Kea", p.strong),
+        Span::styled(
+            if app.work == kea::agent::Work::Persistent {
+                "Kea · Persistent"
+            } else {
+                "Kea"
+            },
+            p.strong,
+        ),
         Span::styled(format!("  /  {}", app.session), p.muted),
     ]);
     let right = Line::from(vec![

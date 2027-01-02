@@ -1,6 +1,8 @@
 //! Native desktop controls exist only for an explicitly trusted local run.
 //! No model-supplied code is evaluated by the native input helper.
-use super::{Workspace, host, process::Process};
+#[cfg(unix)]
+use super::host;
+use super::{Workspace, process::Process};
 use crate::{
     error::{INVALID, Problem, Result},
     storage::ensure,
@@ -11,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Seek, Write},
-    os::unix::process::CommandExt,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -91,14 +92,11 @@ async fn execute(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>> {
     args.write_all(input)?;
     args.rewind()?;
     let mut output = tempfile::tempfile()?;
-    let child = cmd
-        .process_group(0)
-        .stdin(Stdio::from(args))
+    cmd.stdin(Stdio::from(args))
         .stdout(output.try_clone()?)
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| DESKTOP)?;
-    let exit = Process::new(child, String::new(), Duration::from_secs(45))
+        .stderr(Stdio::null());
+    let exit = Process::spawn(cmd, String::new(), Duration::from_secs(45))
+        .map_err(|_| DESKTOP)?
         .wait_async(|| false)
         .await?;
     ensure(!exit.timed_out && exit.status.success()).map_err(|_| DESKTOP)?;
@@ -112,6 +110,7 @@ async fn execute(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>> {
 pub(in crate::agent) async fn run(ws: &Workspace, plan: &Plan) -> Result<Value> {
     ensure(ws.full_access)?;
     plan.validate()?;
+    #[cfg(unix)]
     if plan.action == "open" {
         #[cfg(target_os = "macos")]
         let mut cmd = host::command("/usr/bin/open");
@@ -124,12 +123,23 @@ pub(in crate::agent) async fn run(ws: &Workspace, plan: &Plan) -> Result<Value> 
     platform(ws, plan).await
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 async fn platform(ws: &Workspace, plan: &Plan) -> Result<Value> {
     let dir = tempfile::tempdir_in(ws.scratch.parent().ok_or(INVALID)?)?;
-    let mut cmd = host::command("/usr/bin/swift");
-    cmd.current_dir(dir.path())
-        .args(["-e", include_str!("computer/macos.swift")]);
+    #[cfg(target_os = "macos")]
+    let cmd = {
+        let mut cmd = host::command("/usr/bin/swift");
+        cmd.current_dir(dir.path())
+            .args(["-e", include_str!("computer/macos.swift")]);
+        cmd
+    };
+    #[cfg(windows)]
+    let cmd = {
+        let mut cmd = crate::runtime::powershell()?;
+        cmd.current_dir(crate::runtime::drive_path(dir.path())?)
+            .arg(include_str!("computer/windows.ps1"));
+        cmd
+    };
     let out = execute(cmd, &serde_json::to_vec(plan).map_err(|_| INVALID)?).await?;
     let mut value: Value = serde_json::from_slice(&out).map_err(|_| DESKTOP)?;
     if plan.action == "screenshot" && value.get("error").is_none() {
@@ -140,7 +150,7 @@ async fn platform(ws: &Workspace, plan: &Plan) -> Result<Value> {
     Ok(value)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 async fn platform(_ws: &Workspace, plan: &Plan) -> Result<Value> {
     let x11 = std::env::var_os("DISPLAY").is_some();
     if plan.action == "status" {

@@ -46,6 +46,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Desktop-only model listing or isolated no-tool inference via stdin.
+    #[command(hide = true)]
+    Probe,
     /// Configure a model using a hidden key prompt, stdin or an environment variable.
     Init(Setup),
     /// Chat interactively. With redirected input, read one prompt to EOF.
@@ -61,6 +64,9 @@ enum Command {
         /// Recover using the bundled UI without changing personal files.
         #[arg(long)]
         builtin: bool,
+        /// Consume a private channel control pipe from the desktop host.
+        #[arg(long, hide = true, requires_all = ["no_open", "json"])]
+        desktop: bool,
     },
     /// Print the editable personal UI directory.
     Ui,
@@ -104,11 +110,54 @@ enum Method {
         revision: String,
     },
 }
+fn desktop_channel() -> Result<Option<String>> {
+    use std::io::{BufRead, Read};
+    let mut line = zeroize::Zeroizing::new(String::new());
+    if io::stdin()
+        .lock()
+        .take(8 * 1024 * 1024)
+        .read_line(&mut line)?
+        == 0
+    {
+        return Ok(None);
+    }
+    if !line.ends_with('\n') {
+        return Err(kea::error::CONFIG);
+    }
+    kea::config::desktop::update(&line).map(Some)
+}
+async fn desktop_updates(server: &web::Server) {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    // A thread blocked on the parent pipe must not hold the runtime open.
+    std::thread::spawn(move || {
+        loop {
+            let result = desktop_channel();
+            if matches!(result, Ok(None)) || tx.blocking_send(result).is_err() {
+                break;
+            }
+        }
+    });
+    while let Some(result) = rx.recv().await {
+        if let Ok(Some(model)) = result {
+            server.refresh_channel(&model);
+            println!("{}", json!({"kind":"updated"}));
+        } else {
+            println!("{}", json!({"kind":"rejected"}));
+        }
+    }
+}
 async fn execute(cli: Cli) -> Result<bool> {
+    if matches!(cli.command, Some(Command::Probe)) {
+        let input = zeroize::Zeroizing::new(stdin_prompt()?);
+        let reply = kea::agent::probe(&input).await?;
+        display(&reply, true);
+        return Ok(true);
+    }
     let profile = Profile::open()?;
     let compact = cli.json;
     let cmd = cli.command.unwrap_or(Command::Chat);
     let data = match cmd {
+        Command::Probe => unreachable!(),
         Command::Init(options) => setup(&profile, options).await?,
         Command::Doctor => agent::doctor(&profile).await?,
         Command::Models => json!({"models": Config::load(&profile)?.models().await?}),
@@ -153,15 +202,19 @@ async fn execute(cli: Cli) -> Result<bool> {
                 session: cli.session,
                 workspace: cli.workspace,
                 offline: cli.offline,
-                full_access: false,
                 effort: cli.effort,
+                ..Default::default()
             };
             if let Command::Web {
                 no_open,
                 port,
                 builtin,
+                desktop,
             } = cmd
             {
+                if desktop {
+                    desktop_channel()?.ok_or(kea::error::CONFIG)?;
+                }
                 let live = live::Live::new(profile, options)?;
                 let server = web::Server::start(live.clone(), port, builtin).await?;
                 if compact {
@@ -172,7 +225,14 @@ async fn execute(cli: Cli) -> Result<bool> {
                 if !no_open && !server.open() {
                     eprintln!("Open the local link above in your browser.");
                 }
-                let _ = tokio::signal::ctrl_c().await;
+                if desktop {
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => (),
+                        _ = desktop_updates(&server) => (),
+                    }
+                } else {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
                 server.shutdown().await;
                 return Ok(true);
             }

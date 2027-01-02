@@ -98,12 +98,20 @@ impl Context {
     /// Project the final encoded request. This includes the provider's native
     /// role merging and tool pairs. Do not retain pixels, headers or credentials.
     pub(super) fn preview(&self, mut body: Value, step: u32) -> Value {
-        let mut messages = body["messages"].take();
+        let mut messages = if body["input"].is_array() {
+            body["system"] = body["instructions"].take();
+            body["input"].take()
+        } else {
+            body["messages"].take()
+        };
         if let Some(list) = messages.as_array_mut() {
             for message in list {
                 if let Some(blocks) = message["content"].as_array_mut() {
                     for block in blocks {
-                        if matches!(block["type"].as_str(), Some("image" | "image_url")) {
+                        if matches!(
+                            block["type"].as_str(),
+                            Some("image" | "image_url" | "input_image")
+                        ) {
                             *block = json!({"type":"image","omitted":true});
                         }
                     }

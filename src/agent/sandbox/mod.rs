@@ -8,4 +8,11 @@ mod process;
 pub(super) mod shell;
 mod web;
 pub(super) mod workspace;
+#[cfg(windows)]
+pub(super) mod wsl;
 pub(super) use workspace::Workspace;
+
+#[cfg(windows)]
+pub(super) fn local_bash_exists() -> bool {
+    host::executable().is_ok()
+}

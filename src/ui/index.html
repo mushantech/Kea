@@ -134,11 +134,20 @@
             </button>
           </div>
           <div id="recent"></div>
+          <button id="archive" aria-haspopup="dialog">
+            <svg><use href="#i-archive" /></svg>Archived<span id="count"></span>
+          </button>
         </section>
         <p id="none" hidden>No matching chats</p>
       </div>
-      <button id="archive" aria-haspopup="dialog">
-        <svg><use href="#i-archive" /></svg>Archived<span id="count"></span>
+      <button id="settings" aria-haspopup="dialog" title="Settings">
+        <svg viewBox="0 0 24 24">
+          <path
+            d="M9 3l.6-1h4.8l.6 2.4 2.1 1.2 2.4-.7 2.4 4.2-1.8 1.7v2.4l1.8 1.7-2.4 4.2-2.4-.7-2.1 1.2-.6 2.4H9.6L9 19.6l-2.1-1.2-2.4.7-2.4-4.2 1.8-1.7v-2.4L2.1 9.1l2.4-4.2 2.4.7L9 4.4Z"
+          />
+          <circle cx="12" cy="12" r="3.6" />
+        </svg>
+        Settings
       </button>
     </aside>
     <div id="stage">
@@ -191,7 +200,8 @@
         <div id="scroller" tabindex="0" aria-label="Conversation">
           <main id="conversation" role="log" aria-live="polite"></main>
           <div id="progress" hidden>
-            <span class="spinner"></span><span id="phase"></span><span id="clock"></span>
+            <span class="spinner"></span><span id="phase" role="status"></span
+            ><button type="button" id="retry-now" hidden>Retry now</button><span id="clock"></span>
           </div>
         </div>
         <section id="compose">
@@ -284,6 +294,14 @@
               <svg viewBox="0 0 24 24"><path d="M5 19v-4m7 4V9m7 10V4" stroke-width="2.6" /></svg>
               <span>Auto</span><i></i>
             </button>
+            <button id="work" disabled aria-haspopup="dialog" title="Work mode">
+              <svg viewBox="0 0 24 24">
+                <path
+                  d="M12 12C9.5 8.3 8 6.5 5.5 6.5 0 6.5 0 17.5 5.5 17.5c5 0 8-11 13-11 5.5 0 5.5 11 0 11-2.5 0-4-1.8-6.5-5.5Z"
+                />
+              </svg>
+              <span>Standard</span><i></i>
+            </button>
             <button id="access" disabled aria-haspopup="dialog" title="Permissions">
               <svg viewBox="0 0 24 24">
                 <path d="m12 2 8 3v6c0 5-4.4 8.6-8 11-3.6-2.4-8-6-8-11V5z" />
@@ -316,6 +334,19 @@
         </button>
       </div>
       <div id="memoryBody" tabindex="0"></div>
+    </dialog>
+    <dialog id="chat-settings" class="workspace-dialog" aria-labelledby="chat-settings-title">
+      <div class="settings-heading">
+        <h2 id="chat-settings-title">Settings</h2>
+        <button id="settings-close" aria-label="Close settings">
+          <svg><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <div id="chat-options"></div>
+      <p>
+        Manage API connections and model checks in Kea Desktop. For the command line, use
+        <code>kea init</code> to change your provider.
+      </p>
     </dialog>
     <dialog id="menu" class="workspace-dialog" aria-labelledby="title">
       <div class="heading">

@@ -53,6 +53,7 @@ struct App {
 pub(in crate::cli) struct Server {
     pub url: String,
     task: JoinHandle<()>,
+    catalog: Arc<Mutex<Vec<Model>>>,
     sessions: Arc<Sessions>,
 }
 impl Drop for Server {
@@ -62,6 +63,13 @@ impl Drop for Server {
     }
 }
 impl Server {
+    pub(super) fn refresh_channel(&self, model: &str) {
+        self.catalog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.sessions.refresh_model(model);
+    }
     pub async fn shutdown(&self) {
         self.task.abort();
         for room in self.sessions.close() {
@@ -90,6 +98,7 @@ impl Server {
             builtin,
             catalog: Arc::default(),
         };
+        let catalog = app.catalog.clone();
         let router = Router::new()
             .route("/", get(index))
             .route(
@@ -136,14 +145,17 @@ impl Server {
         Ok(Self {
             url,
             task,
+            catalog,
             sessions,
         })
     }
     pub fn open(&self) -> bool {
         #[cfg(target_os = "macos")]
         let opener = "/usr/bin/open";
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let opener = "/usr/bin/xdg-open";
+        #[cfg(windows)]
+        let opener = "explorer.exe";
         let Ok(mut p) = Command::new(opener)
             .arg(&self.url)
             .stdin(Stdio::null())
@@ -433,6 +445,18 @@ enum Action {
         access: Access,
         revision: Revision,
     },
+    Resume {
+        id: String,
+        from: String,
+        access: Access,
+    },
+    Work {
+        work: kea::agent::Work,
+    },
+    Retry {
+        id: String,
+        ticket: String,
+    },
     Stop {
         id: String,
     },
@@ -462,7 +486,10 @@ async fn action(
             text,
             access,
             revision,
-        } => room.submit(id, text, access, Some(revision)),
+        } => room.submit(id, text, access, Some(revision), None),
+        Action::Resume { id, from, access } => room.resume(id, from, access),
+        Action::Work { work } => room.set_work(work),
+        Action::Retry { id, ticket } => room.retry(&id, &ticket),
         Action::Stop { id } => room.stop(&id),
         Action::Access { access } => room.configure(Some(access), None),
         Action::Effort { effort } => room.configure(None, Some(effort)),

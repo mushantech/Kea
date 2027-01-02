@@ -1,7 +1,10 @@
-//! One validated representation for both wire formats. Never dispatch a
+//! One validated representation for all wire formats. Never dispatch a
 //! partial batch or send stored credentials to a redirect target.
 mod chat;
 mod messages;
+mod responses;
+mod retry;
+pub use retry::Recovery;
 mod wire;
 use super::{
     context::Context,
@@ -24,7 +27,7 @@ const INVALID_TURN: Problem = Problem(
     StatusCode::BAD_GATEWAY,
     "Provider returned an incomplete or invalid response. Inspect history, then retry with a tool-capable model.",
 );
-const RATE_LIMIT: Problem = Problem(
+pub(super) const RATE_LIMIT: Problem = Problem(
     StatusCode::TOO_MANY_REQUESTS,
     "Provider rate limit reached. Check quota or wait before retrying.",
 );
@@ -94,7 +97,7 @@ impl Call {
         }
         let raw = &self.function.arguments;
         match self.name() {
-            "bash" | "install_tool" => {
+            "bash" | "install_tool" if caps.desktop || super::isolated_shell() != "none" => {
                 let Bash {
                     script,
                     scope,
@@ -108,6 +111,7 @@ impl Call {
                 }
                 if (scope.is_some() && self.name() != "install_tool")
                     || (model.is_some() && self.name() != "bash")
+                    || (model == Some(true) && !caps.desktop && super::isolated_shell() == "wsl")
                 {
                     return Err(INVALID_TURN);
                 }
@@ -120,9 +124,13 @@ impl Call {
             "sessions" if raw.len() <= 4096 => Ok(Action::Sessions(
                 serde_json::from_str(raw).map_err(|_| INVALID_TURN)?,
             )),
-            "harness" if raw.len() <= 4096 => Ok(Action::Harness(
-                serde_json::from_str(raw).map_err(|_| INVALID_TURN)?,
-            )),
+            "harness"
+                if raw.len() <= 4096 && (caps.desktop || super::isolated_shell() != "none") =>
+            {
+                Ok(Action::Harness(
+                    serde_json::from_str(raw).map_err(|_| INVALID_TURN)?,
+                ))
+            }
             "computer" if caps.desktop && raw.len() <= 32_768 => {
                 let plan: computer::Plan = serde_json::from_str(raw).map_err(|_| INVALID_TURN)?;
                 plan.validate()?;
@@ -184,6 +192,15 @@ fn tools(caps: Capabilities) -> Value {
         list.push(computer::tool());
     }
     list.push(json!({"type":"function","function":{"name":"install_tool","description":"Run Bash now to install a tool. Run a package installer, build from source, or write an executable to \"$KEA_TOOLS/bin/<name>\" and chmod +x it. This bin directory persists on PATH. Test the installed command and check its output.","parameters":{"type":"object","required":["script"],"additionalProperties":false,"properties":{"script":{"type":"string"},"scope":{"type":"string","enum":["project","global"],"description":"Sets KEA_TOOLS, npm prefix and Cargo install root. Defaults to project."}}}}}));
+    if !caps.desktop && super::isolated_shell() == "none" {
+        list.retain(|t| t["function"]["name"] == "sessions");
+    }
+    if !caps.desktop && super::isolated_shell() == "wsl" {
+        list[0]["function"]["parameters"]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("model");
+    }
     if caps.browser {
         let mut tool = browser::tool();
         if !caps.web {
@@ -211,6 +228,7 @@ impl<'a> Connection<'a> {
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
+            .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(Duration::from_secs(300))
             .build()
@@ -227,11 +245,16 @@ impl<'a> Connection<'a> {
         Ok(c)
     }
     pub fn check(&self, value: &str) -> Result<()> {
-        if !self.key.is_empty() && value.contains(self.key.as_str()) {
+        if (!self.key.is_empty() && value.contains(self.key.as_str()))
+            || self.config.matches_rotated_secret(value)?
+        {
             Err(SECRET)
         } else {
             Ok(())
         }
+    }
+    pub fn guarded(&self) -> bool {
+        self.config.guarded(self.effort)
     }
     fn check_value(&self, value: &Value) -> Result<()> {
         match value {
@@ -246,13 +269,18 @@ impl<'a> Connection<'a> {
     }
     fn options(&self) -> Value {
         let config = self.config;
-        let is_chat = config.provider == Provider::Chat;
         let mut body = json!({"model":config.model,"stream":true});
         if let Some(max) = config.max_output {
-            body["max_tokens"] = json!(max)
+            if config.provider == Provider::Responses {
+                body["max_output_tokens"] = json!(max)
+            } else {
+                body["max_tokens"] = json!(max)
+            }
         }
         if self.effort != Effort::Auto {
-            if is_chat {
+            if config.provider == Provider::Responses {
+                body["reasoning"] = json!({"effort":self.effort})
+            } else if config.provider == Provider::Chat {
                 body["reasoning_effort"] = json!(self.effort)
             } else {
                 body["thinking"] = json!({"type":"adaptive","display":"summarized"});
@@ -263,15 +291,47 @@ impl<'a> Connection<'a> {
     }
     /// A script supplies only plain text. Endpoint, model and authentication
     /// come from the current run. No caller can request tools or prior messages.
-    pub async fn query(&self, prompt: String) -> Result<Turn> {
+    pub async fn query(&self, prompt: String, observer: Option<&Feed<'_>>) -> Result<Turn> {
+        self.isolated(None, prompt, observer).await
+    }
+    /// A fresh, tool-free model request. Reviewer instructions are kept out
+    /// of the untrusted proposal and never enter the agent transcript.
+    pub async fn review(
+        &self,
+        instructions: &str,
+        data: Value,
+        observer: &Feed<'_>,
+    ) -> Result<Turn> {
+        self.isolated(Some(instructions), data.to_string(), Some(observer))
+            .await
+    }
+    async fn isolated(
+        &self,
+        instructions: Option<&str>,
+        prompt: String,
+        observer: Option<&Feed<'_>>,
+    ) -> Result<Turn> {
         self.check(&prompt)?;
         if prompt.trim().is_empty() || prompt.contains('\0') {
             return Err(crate::error::INVALID);
         }
         let mut body = self.options();
         body["messages"] = json!([{"role":"user","content":prompt}]);
+        if let Some(system) = instructions {
+            if self.config.provider.messages() {
+                body["system"] = json!(system);
+            } else {
+                body["messages"] =
+                    json!([{"role":"system","content":system},{"role":"user","content":prompt}]);
+            }
+        }
+        let raw = if self.config.provider == Provider::Responses {
+            responses::encode(body)?
+        } else {
+            body.to_string()
+        };
         let turn = self
-            .request(body.to_string(), 1, &Feed::observe(&|_| {}))
+            .request(raw, 0, &Feed::observe(&|_| {}), observer)
             .await?;
         if turn.truncated
             || turn.at_window
@@ -284,16 +344,13 @@ impl<'a> Connection<'a> {
     }
     pub async fn next(&self, ctx: &mut Context, step: u32, feed: &Feed<'_>) -> Result<Turn> {
         let config = self.config;
-        let is_chat = config.provider == Provider::Chat;
         let mut body = self.options();
         body["tools"] = tools(self.caps);
         let before = ctx.compactions;
-        let raw = ctx.prepare(body, |b| {
-            if is_chat {
-                Ok(b.to_string())
-            } else {
-                wire::encode(b)
-            }
+        let raw = ctx.prepare(body, |b| match config.provider {
+            Provider::Chat => Ok(b.to_string()),
+            Provider::Responses => responses::encode(b),
+            _ => wire::encode(b),
         })?;
         if before < ctx.compactions {
             feed.emit(json!({"kind":"compact","turn":step,"bytes":raw.len()}))
@@ -305,27 +362,34 @@ impl<'a> Connection<'a> {
             observe(ctx.preview(data, step));
         }
         feed.emit(json!({"kind":"turn","turn":step,"model":config.model,"bytes":raw.len()}));
-        self.request(raw, step, feed).await
+        self.request(raw, step, feed, Some(feed)).await
     }
-    async fn request(&self, raw: String, step: u32, feed: &Feed<'_>) -> Result<Turn> {
+    async fn attempt(
+        &self,
+        raw: &str,
+        step: u32,
+        feed: &Feed<'_>,
+        delay: &mut Option<Duration>,
+    ) -> Result<Turn> {
         let config = self.config;
-        let is_chat = config.provider == Provider::Chat;
-        self.check(&raw)?;
+        let key = config.secret()?;
+        self.check(raw)?;
         let request = self
             .client
             .post(config.endpoint()?)
             .header(CONTENT_TYPE, "application/json");
         let response = config
-            .authenticate(request, &self.key)
-            .body(raw)
+            .authenticate(request, &key)
+            .body(raw.to_owned())
             .send()
             .await
             .map_err(|_| NETWORK)?;
+        *delay = retry::delay(&response);
         match response.status() {
             StatusCode::OK => (),
             StatusCode::PAYLOAD_TOO_LARGE => return Err(LARGE),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(CONFIG),
-            StatusCode::TOO_MANY_REQUESTS => return Err(RATE_LIMIT),
+            StatusCode::TOO_MANY_REQUESTS => return Err(retry::rate_limit(response).await),
             StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
                 let message = String::from_utf8_lossy(&limited(response, 64 * 1024).await?)
                     .to_ascii_lowercase();
@@ -347,12 +411,12 @@ impl<'a> Connection<'a> {
                     },
                 );
             }
-            _ => return Err(NETWORK),
+            code => return Err(retry::status(code)),
         }
-        let result = if is_chat {
-            chat::decode(response, &self.key, step, feed).await?
-        } else {
-            messages::decode(response, &config.model, &self.key, step, feed).await?
+        let result = match config.provider {
+            Provider::Chat => chat::decode(response, &key, step, feed).await?,
+            Provider::Responses => responses::decode(response, &key, step, feed).await?,
+            _ => messages::decode(response, &config.model, &key, step, feed).await?,
         };
         self.check(&result.content)?;
         for c in &result.calls {

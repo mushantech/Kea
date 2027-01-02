@@ -150,6 +150,8 @@ fn project_path(profile: &Profile, project: &Path, full_access: bool) -> Result<
             && (profile.path().starts_with(&work)
                 || runtime::overlaps(&work)
                 || std::env::home_dir().is_some_and(|home| {
+                    #[cfg(windows)]
+                    let home = home.canonicalize().unwrap_or(home);
                     home.starts_with(&work)
                         || [".ssh", ".gnupg", ".aws", ".config"]
                             .iter()
@@ -213,6 +215,15 @@ impl Session {
     pub fn prior(&self) -> &[Memory] {
         self.revision_prior.as_deref().unwrap_or(&self.state.memory)
     }
+    /// Persist the last few observations between side effects. The original
+    /// goal is separate. A checkpoint cannot select permissions or a provider.
+    pub fn checkpoint(&mut self, evidence: &std::collections::VecDeque<Value>) -> Result<()> {
+        self.state.entries.last_mut().ok_or(INVALID)?["progress"] = json!(evidence);
+        self.save()
+    }
+    pub fn progress(&self) -> Option<&Value> {
+        self.state.entries.last()?.get("progress")
+    }
     pub fn start(
         &mut self,
         id: &str,
@@ -220,12 +231,35 @@ impl Session {
         model: &str,
         feed: &Feed<'_>,
         revision: Option<&Revision>,
+        options: &super::Options,
     ) -> Result<()> {
         storage::ensure(
             id.len() == 32
                 && id.bytes().all(|c| c.is_ascii_hexdigit())
                 && !self.state.entries.iter().any(|e| e["id"] == id),
         )?;
+        let resume = if let Some(previous) = &options.resume {
+            let last = self.state.entries.last().ok_or(STALE)?;
+            if revision.is_some()
+                || options.work != super::Work::Persistent
+                || last["id"] != *previous
+                || last["work"] != "persistent"
+                || last["request"] != goal
+                || !last["replaces"].is_null()
+                || !matches!(
+                    last["status"].as_str(),
+                    Some("failed" | "running" | "interrupted")
+                ) && !matches!(
+                    last["stats"]["outcome"].as_str(),
+                    Some("blocked" | "unverified")
+                )
+            {
+                return Err(STALE);
+            }
+            Some(last["progress"].clone())
+        } else {
+            None
+        };
         if let Some(last) = self.state.entries.last_mut()
             && last["status"] == "running"
         {
@@ -237,7 +271,20 @@ impl Session {
             .map_err(|_| STORAGE)?
             .as_secs();
         self.state.anchor();
-        let mut entry = json!({"id":id,"at":at,"model":model,"request":goal,"status":"running"});
+        let mut entry = json!({"id":id,"at":at,"model":model,"request":goal,"status":"running","work":options.work,"effort":options.effort});
+        entry["access"] = json!(if options.approve {
+            "approve"
+        } else if options.full_access {
+            "full"
+        } else if options.offline {
+            "offline"
+        } else {
+            "sandbox"
+        });
+        if let Some(progress) = resume {
+            entry["resumes"] = json!(options.resume);
+            entry["progress"] = progress;
+        }
         if let Some(revision) = revision {
             let (prior, partial) = self.state.before_revision(revision)?;
             self.revision_prior = Some(prior);
@@ -291,7 +338,7 @@ mod tests {
         let mut session = Session::open(&profile, "one", Some(&project))?;
         let feed = Feed::new();
         let id = storage::new_id()?;
-        session.start(&id, "first", "fixture", &feed, None)?;
+        session.start(&id, "first", "fixture", &feed, None, &Default::default())?;
         assert_eq!(
             Session::open(&profile, "two", Some(&project)).err(),
             Some(BUSY)
@@ -306,11 +353,18 @@ mod tests {
         assert_eq!(Session::open(&profile, "one", None).err(), Some(DIFFERENT));
         let mut session = Session::open(&profile, "one", Some(&project))?;
         assert_eq!(
-            session.start(&id, "first", "fixture", &feed, None),
+            session.start(&id, "first", "fixture", &feed, None, &Default::default()),
             Err(INVALID)
         );
         assert_eq!(history(&profile, "one")?["history"][0]["id"], id);
-        session.start(&storage::new_id()?, "second", "fixture", &feed, None)?;
+        session.start(
+            &storage::new_id()?,
+            "second",
+            "fixture",
+            &feed,
+            None,
+            &Default::default(),
+        )?;
         assert_eq!(feed.history()[0]["kind"], "interrupted");
         assert!(session.prior().is_empty());
         session.finish(

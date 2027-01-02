@@ -221,6 +221,11 @@
   white-space: nowrap;
   padding-right: 4px;
 }
+#toolbar #access[data-mode='approve'],
+#toolbar #work[data-mode='persistent'] {
+  color: var(--accent);
+  background: var(--tint);
+}
 #toolbar #access[data-mode='full'] {
   background: var(--tint);
   color: var(--warn);
@@ -357,6 +362,74 @@
   border-radius: 12px;
 }
 
+#toolbar #work,
+#toolbar #effort,
+#toolbar #access,
+#toolbar #meter {
+  flex: none;
+}
+#toolbar #work {
+  white-space: nowrap;
+}
+#chat-settings {
+  inset: 0;
+  margin: auto;
+  width: min(440px, 100vw - 28px);
+  padding: 18px;
+}
+#chat-settings::backdrop {
+  background: #111c2445;
+  backdrop-filter: blur(3px);
+}
+.settings-heading,
+#chat-options button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.settings-heading {
+  padding: 0 0 10px 10px;
+}
+.settings-heading h2 {
+  font-size: 18px;
+}
+#chat-options button {
+  width: 100%;
+  padding: 12px 10px;
+  height: auto;
+  gap: 18px;
+}
+#chat-options button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+#chat-settings p {
+  margin: 14px 10px 5px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+@container (max-width: 845px) {
+  #toolbar #work span,
+  #toolbar #work i {
+    display: none;
+  }
+  #toolbar #work {
+    width: 32px;
+  }
+}
+@container (max-width: 735px) {
+  #toolbar #access span,
+  #toolbar #access i {
+    display: none;
+  }
+  #toolbar #access {
+    width: 32px;
+  }
+}
 @container (max-width:670px) {
   #toolbar {
     gap: 6px;

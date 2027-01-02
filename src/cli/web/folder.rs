@@ -20,7 +20,7 @@ const PICKERS: &[(&str, &[&str])] = &[(
         "try\nreturn POSIX path of (choose folder with prompt \"Open a folder in Kea\")\non error number -128\nreturn \"\"\nend try",
     ],
 )];
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const PICKERS: &[(&str, &[&str])] = &[
     (
         "/usr/bin/zenity",
@@ -33,6 +33,43 @@ const PICKERS: &[(&str, &[&str])] = &[
     ("/usr/bin/kdialog", &["--getexistingdirectory"]),
 ];
 
+#[cfg(windows)]
+pub(super) fn choose() -> Result<Option<PathBuf>> {
+    use std::os::windows::process::CommandExt;
+    let root = PathBuf::from(std::env::var_os("SystemRoot").ok_or(UNAVAILABLE)?);
+    let picker = root.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let result = Command::new(picker)
+        .current_dir(&root)
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .args([
+            "-NoLogo",
+            "-STA",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = 'Open a folder in Kea'
+try {
+    if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        [Console]::Write($dialog.SelectedPath)
+    }
+} finally { $dialog.Dispose() }"#,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| UNAVAILABLE)?;
+    if !result.status.success() {
+        return Err(UNAVAILABLE);
+    }
+    let path = String::from_utf8(result.stdout).map_err(|_| UNAVAILABLE)?;
+    Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+}
+
+#[cfg(unix)]
 pub(super) fn choose() -> Result<Option<PathBuf>> {
     for &(cmd, args) in PICKERS {
         let Ok(result) = Command::new(cmd)

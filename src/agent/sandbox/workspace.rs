@@ -1,10 +1,11 @@
 //! Temporary state and tools stay separate from the selected project.
 use crate::error::{INVALID, Problem, Result};
 use reqwest::StatusCode;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::{
     fs::{self, OpenOptions},
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use tempfile::TempDir;
@@ -52,6 +53,7 @@ pub(crate) struct Workspace {
 
 // The operator provides a read-only sysroot. Never expose a home directory,
 // Cargo credentials, rustup configuration or an account-selected executable.
+#[cfg(unix)]
 pub(in crate::agent) fn rust_runtime() -> Option<PathBuf> {
     let root = crate::runtime::rust()?;
     let dir = root.canonicalize().ok()?;
@@ -66,12 +68,14 @@ impl Workspace {
     pub fn new(node: Option<&Path>) -> Result<Self> {
         #[cfg(target_os = "linux")]
         let parent = super::linux::tasks()?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         let parent = "/tmp";
-        let root = tempfile::Builder::new()
-            .prefix("kea-run-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(parent)?;
+        #[cfg(windows)]
+        let parent = std::env::temp_dir();
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        let root = builder.prefix("kea-run-").tempdir_in(parent)?;
         let canonical = root.path().canonicalize()?;
         let work = canonical.join("work");
         let tools = canonical.join("tools");
@@ -87,7 +91,9 @@ impl Workspace {
         )?;
         let node = node.map(Path::canonicalize).transpose()?;
         if let Some(p) = &node
-            && (!p.is_file() || p.file_name().is_none_or(|n| n != "node"))
+            && (!p.is_file()
+                || p.file_name()
+                    .is_none_or(|n| n != if cfg!(windows) { "node.exe" } else { "node" }))
         {
             return Err(INVALID);
         }
@@ -109,7 +115,7 @@ impl Workspace {
 
     #[cfg(test)]
     pub fn read(&self, name: &str, bound: u64) -> Result<String> {
-        if name.is_empty() || name.starts_with('.') || name.contains('/') {
+        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', ':']) {
             return Err(FILES);
         }
         read_text(&self.work.join(name), bound)
@@ -117,13 +123,15 @@ impl Workspace {
 
     pub fn seed(&self, name: &str, text: &str) -> Result<()> {
         use std::io::Write;
-        if name.is_empty() || name.starts_with('.') || name.contains('/') {
+        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', ':']) {
             return Err(FILES);
         }
-        OpenOptions::new()
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(0o600);
+        options
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(self.work.join(name))?
             .write_all(text.as_bytes())?;
         Ok(())
@@ -131,15 +139,7 @@ impl Workspace {
 }
 
 pub(in crate::agent) fn read_text(path: &Path, bound: u64) -> Result<String> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| FILES)?;
-    let info = file.metadata()?;
-    if !info.is_file() || info.nlink() != 1 || info.len() > bound {
-        return Err(FILES);
-    }
+    let file = crate::storage::open_plain(path, bound).map_err(|_| FILES)?;
     let mut text = String::new();
     file.take(bound + 1)
         .read_to_string(&mut text)
@@ -161,8 +161,13 @@ pub(in crate::agent) fn scan(
     mut contents: Option<&mut std::collections::BTreeMap<String, String>>,
     text_only: bool,
 ) -> Result<()> {
+    #[cfg(unix)]
     use rustix::fs::{self as fd, Dir, Mode, OFlags};
+    #[cfg(unix)]
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    #[cfg(windows)]
+    let root = dir.to_path_buf();
+    #[cfg(unix)]
     let root = fd::open(dir, flags | OFlags::DIRECTORY, Mode::empty()).map_err(|_| FILES)?;
     let scratch = dir.file_name().is_some_and(|p| p == "scratch") && contents.is_none();
     let mut pending = vec![(String::new(), root, scratch)];
@@ -174,9 +179,19 @@ pub(in crate::agent) fn scan(
         MAX_BYTES
     };
     while let Some((prefix, dir, dependency)) = pending.pop() {
-        for item in Dir::read_from(&dir).map_err(|_| FILES)? {
+        #[cfg(unix)]
+        let entries = Dir::read_from(&dir).map_err(|_| FILES)?;
+        #[cfg(windows)]
+        let _pins = crate::storage::pin_directory(&dir).map_err(|_| FILES)?;
+        #[cfg(windows)]
+        let entries = fs::read_dir(&dir).map_err(|_| FILES)?;
+        for item in entries {
             let entry = item.map_err(|_| FILES)?;
-            let part = entry.file_name().to_str().map_err(|_| FILES)?;
+            let file_name = entry.file_name();
+            #[cfg(unix)]
+            let part = file_name.to_str().map_err(|_| FILES)?;
+            #[cfg(windows)]
+            let part = file_name.to_str().ok_or(FILES)?;
             if matches!(part, "." | "..") {
                 continue;
             }
@@ -199,14 +214,40 @@ pub(in crate::agent) fn scan(
                 }
             }
             let name = format!("{prefix}{part}");
+            #[cfg(windows)]
+            let file = {
+                use std::os::windows::fs::MetadataExt;
+                let path = entry.path();
+                let info = match path.symlink_metadata() {
+                    Ok(info) => info,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && contents.is_none() => {
+                        continue;
+                    }
+                    Err(_) => return Err(FILES),
+                };
+                if info.file_attributes() & 0x400 != 0 {
+                    if transient {
+                        continue;
+                    }
+                    return Err(FILES);
+                }
+                if info.is_dir() {
+                    pending.push((format!("{name}/"), path, transient));
+                    continue;
+                }
+                crate::storage::open_plain(&path, u64::MAX).map_err(|_| FILES)?
+            };
+            #[cfg(unix)]
             let handle = match fd::openat(&dir, entry.file_name(), flags, Mode::empty()) {
                 Ok(h) => h,
                 Err(rustix::io::Errno::NOENT) if contents.is_none() => continue,
                 Err(rustix::io::Errno::LOOP) if transient => continue,
                 Err(_) => return Err(FILES),
             };
+            #[cfg(unix)]
             let file = fs::File::from(handle);
             let info = file.metadata()?;
+            #[cfg(unix)]
             if info.is_dir() {
                 pending.push((format!("{name}/"), file.into(), transient));
                 continue;
@@ -220,9 +261,11 @@ pub(in crate::agent) fn scan(
             }
             // A compiler may unlink a temporary file between openat and
             // fstat. Only a live quota walk may ignore this vanished entry.
+            #[cfg(unix)]
             if contents.is_none() && info.nlink() == 0 {
                 continue;
             }
+            #[cfg(unix)]
             if !info.is_file() || info.nlink() != 1 {
                 return Err(FILES);
             }

@@ -77,6 +77,17 @@ pub(super) async fn request(agent: &Agent, goal: &str, as_json: bool) -> Result<
                 }
             }
             Some("inference") => eprintln!("[kea-model]"),
+            Some("retry") => eprintln!(
+                "\n[{} · retry {}/{} in {}s]",
+                event["reason"].as_str().unwrap_or("connection"),
+                event["attempt"],
+                event["limit"],
+                event["seconds"]
+            ),
+            Some("approval" | "checkpoint") => eprintln!(
+                "[{}]",
+                printable(event["reason"].as_str().unwrap_or_default())
+            ),
             Some("result") if event["ok"] == false => eprintln!("[tool failed]"),
             Some("truncated") => eprintln!("[continuing an interrupted reply]"),
             Some("compact") => eprintln!("[compacted working context]"),

@@ -7,10 +7,11 @@ use crate::{
     storage,
 };
 use git2::{Repository, RepositoryInitOptions, Signature};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     io::Read,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -47,10 +48,10 @@ const FILES: &[(&str, &str)] = &[
 pub fn open(profile: &Profile) -> Result<PathBuf> {
     let path = profile.path().join("ui");
     if !path.try_exists()? {
-        let stage = tempfile::Builder::new()
-            .prefix(".ui-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(profile.path())?;
+        let mut staging = tempfile::Builder::new();
+        #[cfg(unix)]
+        staging.permissions(fs::Permissions::from_mode(0o700));
+        let stage = staging.prefix(".ui-").tempdir_in(profile.path())?;
         {
             let repo = Repository::init_opts(
                 stage.path(),
@@ -125,6 +126,7 @@ mod tests {
         let root = open(&p)?;
         let outside = p.path().join("config.json");
         fs::write(&outside, b"fixture")?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink(p.path(), root.join("escape"))?;
         fs::hard_link(&outside, root.join("secret.js"))?;
         for name in [

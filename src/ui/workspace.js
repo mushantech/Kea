@@ -22,9 +22,22 @@
         'Same file access. Only your configured model can use the network.',
       ],
       [
+        'approve',
+        'Approve for me',
+        'Run local tools after a separate model review of each action. Reviews use credits and can make mistakes.',
+      ],
+      [
         'full',
         'Full access',
         'Run as your OS user. Read and change local files, use the network directly, and control your desktop. Tool results and requested screenshots go to your model provider.',
+      ],
+    ],
+    work: [
+      ['standard', 'Standard', 'Finish when the agent delivers a response.'],
+      [
+        'persistent',
+        'Persistent',
+        'Check the result against your goal, keep working and save progress. Stop or resume from the conversation.',
       ],
     ],
     effort: [
@@ -36,6 +49,24 @@
       ['max', 'Max'],
     ],
   }
+  const effortChoices = choices.effort
+  const localChoices = choices.access.filter(([id]) => id === 'approve' || id === 'full')
+  function setIsolation(value) {
+    if (value === 'none' || value === 'wsl') {
+      const limited =
+        value === 'none'
+          ? [
+              'Chat only',
+              'Manage conversations. Choose a local mode below to run Bash or use the desktop.',
+            ]
+          : [
+              'WSL sandbox',
+              'Run isolated tools in the configured Linux distribution, without network access.',
+            ]
+      choices.access = [['sandbox', ...limited], ...localChoices]
+      if (current.access === 'offline') choices.access[0][0] = 'offline'
+    }
+  }
   function notify(message) {
     clearTimeout(timer)
     $('notice').hidden = !message
@@ -43,18 +74,25 @@
     if (message) timer = setTimeout(() => notify(''), 6500)
   }
   function update() {
-    for (const name of ['model', 'effort', 'access']) {
+    for (const name of ['model', 'effort', 'work', 'access']) {
       const btn = $(name)
       const label = choices[name]?.find((m) => m[0] === current[name])?.[1] || current[name]
       if (label) btn.querySelector('span').textContent = label
       btn.disabled = !connected || Boolean(active)
       btn.title = active
         ? 'Stop or finish the task to change settings'
-        : (name === 'access' ? 'Permissions' : name === 'model' ? 'Model' : 'Reasoning effort') +
+        : {
+            access: 'Permissions',
+            model: current.channel || 'Model',
+            effort: 'Reasoning effort',
+            work: 'Work mode',
+          }[name] +
           ' · ' +
           label
       btn.setAttribute('aria-label', btn.title)
-      if (name === 'access') btn.dataset.mode = current.access
+      if (name === 'access' || name === 'work') btn.dataset.mode = current[name]
+      if (name === 'model' && current.harnessGuarded)
+        btn.title += ' · Harness activation paused. See Settings.'
     }
   }
   function positionMenu() {
@@ -85,7 +123,7 @@
     const term = $('filter').value.trim().toLowerCase()
     items.replaceChildren()
     for (const [id, title, detail] of choices[name] || []) {
-      if (term && !title.toLowerCase().includes(term)) continue
+      if (term && !(title + ' ' + (detail || '')).toLowerCase().includes(term)) continue
       const button = document.createElement('button')
       const label = document.createElement('span')
       label.textContent = title
@@ -104,6 +142,7 @@
             await {
               model: kea.settings.selectModel,
               effort: kea.settings.setEffort,
+              work: kea.settings.setWork,
               access: kea.settings.setAccess,
             }[name](id)
         } catch (error) {
@@ -119,13 +158,15 @@
     dialogType = name
     $(name).setAttribute('aria-expanded', 'true')
     $('title').textContent = {
-      model: 'Select model',
+      model: current.channel ? 'Model · ' + current.channel : 'Select model',
+      work: 'Work mode',
       access: 'Permissions',
       effort: 'Reasoning effort',
     }[name]
     $('foot').textContent = {
       model: 'Stored in your local profile.',
       effort: 'Choose a level supported by your model.',
+      work: 'Separate from reasoning effort. Persistent can use additional model calls.',
       access: 'Applies to this running session in the terminal and browser. Resets on exit.',
     }[name]
     $('filter').hidden = name !== 'model'
@@ -138,7 +179,11 @@
       try {
         const models = await kea.settings.models()
         if (generation !== n) return
-        choices.model = models.map((m) => [m.id, m.id])
+        choices.model = models.map((m) => [
+          m.id,
+          m.id,
+          m.display_name !== m.id ? m.display_name : '',
+        ])
         const selected = models.find((m) => m.id === current.model)
         if (selected?.context_window && typeof readLimit === 'function') {
           readLimit(selected)
@@ -157,7 +202,7 @@
     selection?.scrollIntoView({ block: 'nearest' })
     if (name !== 'model') selection?.focus()
   }
-  for (const name of ['model', 'effort', 'access']) $(name).onclick = () => choose(name)
+  for (const name of ['model', 'effort', 'work', 'access']) $(name).onclick = () => choose(name)
   $('filter').oninput = renderChoices
   $('close').onclick = () => menu.close()
   menu.onclose = () => {
@@ -187,6 +232,35 @@
     options[(i + (e.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length].focus()
   })
 
+  $('settings-close').onclick = () => $('chat-settings').close()
+  $('settings').onclick = async () => {
+    try {
+      if (!kea.preview && (await kea.settings.open())?.desktop) return
+      const fields = $('chat-options')
+      fields.replaceChildren()
+      for (const [name, title] of Object.entries({
+        model: 'Model',
+        effort: 'Reasoning effort',
+        work: 'Work mode',
+        access: 'Permissions',
+      })) {
+        const button = document.createElement('button')
+        const label = document.createElement('span')
+        label.textContent =
+          choices[name]?.find((item) => item[0] === current[name])?.[1] || current[name]
+        button.append(title, label)
+        button.disabled = Boolean(active) || !connected
+        button.onclick = () => {
+          $('chat-settings').close()
+          choose(name)
+        }
+        fields.append(button)
+      }
+      $('chat-settings').showModal()
+    } catch (error) {
+      notify(error.message)
+    }
+  }
   const sidebar = createSidebar({ notify })
   const inspector = createInspector({ current: () => session })
   kea.ui.subscribe((e) => {
@@ -205,15 +279,36 @@
   })
   kea.subscribe((e) => {
     inspector.accept(e)
+    if (e.kind === 'settings' || e.kind === 'snapshot') {
+      choices.effort = e.supportedEfforts?.length
+        ? effortChoices.filter(([id]) => id === 'auto' || e.supportedEfforts.includes(id))
+        : effortChoices
+    }
     switch (e.kind) {
       case 'snapshot':
         session = e.session
         connected = true
         active = e.active
-        current = { model: e.model, access: e.access, effort: e.effort }
+        current = {
+          model: e.model,
+          access: e.access,
+          effort: e.effort,
+          work: e.work || 'standard',
+          channel: e.channel,
+          harnessGuarded: e.harnessGuarded,
+        }
+        setIsolation(e.isolatedShell)
         break
       case 'settings':
-        current = { model: e.model, access: e.access, effort: e.effort }
+        current = {
+          model: e.model,
+          access: e.access,
+          effort: e.effort,
+          work: e.work || 'standard',
+          channel: e.channel,
+          harnessGuarded: e.harnessGuarded,
+        }
+        setIsolation(e.isolatedShell)
         break
       case 'start':
         active = e.id

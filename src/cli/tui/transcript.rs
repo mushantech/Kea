@@ -28,6 +28,7 @@ pub(super) struct Transcript {
     pub progress: String,
     pub stats: String,
     cache: Vec<Vec<Line<'static>>>,
+    attempt_start: usize,
     format: (usize, bool),
 }
 
@@ -99,7 +100,10 @@ impl Transcript {
     }
     pub fn event(&mut self, e: &Value) {
         match e["kind"].as_str().unwrap_or_default() {
-            "turn" => self.progress = "Waiting for model".into(),
+            "turn" => {
+                self.attempt_start = self.items.len();
+                self.progress = "Waiting for model".into()
+            }
             "inference" => self.progress = "Running kea-model".into(),
             "draft" => {
                 self.progress = format!("Preparing {}  ·  {} B", text(&e["name"]), e["bytes"])
@@ -143,6 +147,41 @@ impl Transcript {
                 }
                 self.progress = "Reading results".into();
             }
+            "review" => {
+                self.progress = if e["purpose"] == "permission" {
+                    "Reviewing action"
+                } else {
+                    "Checking the goal"
+                }
+                .into()
+            }
+            "approval" => self.push(Item::Note(
+                format!(
+                    "{} · {}",
+                    if e["allowed"] == true {
+                        "Approved"
+                    } else {
+                        "Denied"
+                    },
+                    text(&e["reason"])
+                ),
+                e["allowed"] != true,
+            )),
+            "checkpoint" => self.push(Item::Note(
+                format!("{} · {}", text(&e["decision"]), text(&e["reason"])),
+                matches!(e["decision"].as_str(), Some("blocked" | "unverified")),
+            )),
+            "retry" => {
+                if e["partial"] == true {
+                    self.items.truncate(self.attempt_start);
+                    self.cache.truncate(self.attempt_start);
+                }
+                self.progress = format!(
+                    "Retrying in {}s · {}/{}",
+                    e["seconds"], e["attempt"], e["limit"]
+                )
+            }
+            "retrying" => self.progress = "Reconnecting".into(),
             "truncated" => self.push(Item::Note("Continuing an interrupted reply".into(), false)),
             "compact" => self.push(Item::Note("Working context compacted".into(), false)),
             "context" | "method" => self.push(Item::Note(

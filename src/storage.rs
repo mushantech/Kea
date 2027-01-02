@@ -1,12 +1,16 @@
 //! Host-only storage. No config, session lock or Git object is placed inside the project.
 use crate::error::{BUSY, INVALID, Result, STORAGE};
-use rustix::process::getuid;
+#[cfg_attr(unix, path = "storage/unix.rs")]
+#[cfg_attr(windows, path = "storage/windows.rs")]
+mod platform;
+#[cfg(windows)]
+pub(crate) use platform::pin_directory;
+pub(crate) use platform::{open_plain, open_relative, private_dir};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
@@ -28,67 +32,17 @@ pub(crate) fn new_id() -> Result<String> {
     Ok(format!("{bytes:032x}"))
 }
 pub(crate) fn valid_name(name: &str) -> bool {
+    #[cfg(windows)]
+    if !platform::safe_name(name) {
+        return false;
+    }
     (1..=80).contains(&name.len())
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
-pub(crate) fn private_dir(path: &Path) -> Result<PathBuf> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
-    let info = path.symlink_metadata()?;
-    if !info.is_dir() || info.uid() != getuid().as_raw() || info.mode() & 0o077 != 0 {
-        return Err(STORAGE);
-    }
-    Ok(path.canonicalize()?)
-}
-/// Walk a canonical root and its relative path using directory descriptors.
-/// A replaced directory, symlink, device or hard link is never served by name.
-pub(crate) fn open_relative(root: &Path, name: &str) -> Result<File> {
-    use rustix::fs::{self as fd, Mode, OFlags};
-    use std::path::Component;
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let directory = flags | OFlags::DIRECTORY;
-    ensure(root.is_absolute() && !name.contains('\\') && !name.chars().any(char::is_control))?;
-    let mut handle = fd::open("/", directory, Mode::empty()).map_err(|_| INVALID)?;
-    for part in root.components().skip(1) {
-        let Component::Normal(part) = part else {
-            return Err(INVALID);
-        };
-        handle = fd::openat(&handle, part, directory, Mode::empty()).map_err(|_| INVALID)?;
-    }
-    let mut parts = name.split('/').peekable();
-    while let Some(part) = parts.next() {
-        ensure(!part.is_empty() && !part.starts_with('.'))?;
-        let mode = if parts.peek().is_some() {
-            directory
-        } else {
-            flags
-        };
-        handle = fd::openat(&handle, part, mode, Mode::empty()).map_err(|_| INVALID)?;
-    }
-    let file = File::from(handle);
-    let meta = file.metadata()?;
-    ensure(meta.is_file() && meta.nlink() == 1)?;
-    Ok(file)
-}
-
 pub(crate) fn read(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.nlink() != 1
-        || meta.len() > limit
-        || meta.uid() != getuid().as_raw()
-        || meta.mode() & 0o077 != 0
-    {
-        return Err(STORAGE);
-    }
+    let file = platform::open_private(path, limit)?;
     let mut data = Zeroizing::new(Vec::new());
     file.take(limit + 1).read_to_end(&mut data)?;
     ensure(data.len() as u64 <= limit)?;
@@ -100,6 +54,7 @@ pub(crate) fn save(path: &Path, data: &[u8]) -> Result<()> {
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|_| STORAGE)?;
+    #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     Ok(())
 }
@@ -124,21 +79,7 @@ fn releasing_a_lock_is_independent_of_inherited_descriptors() -> Result<()> {
 }
 
 pub(crate) fn lock(dir: &Path) -> Result<Lock> {
-    let f = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join("lock"))?;
-    let info = f.metadata()?;
-    ensure(
-        info.is_file()
-            && info.nlink() == 1
-            && info.uid() == getuid().as_raw()
-            && info.mode() & 0o077 == 0,
-    )?;
+    let f = platform::open_lock(dir)?;
     f.try_lock().map_err(|e| match e {
         std::fs::TryLockError::WouldBlock => BUSY,
         std::fs::TryLockError::Error(_) => STORAGE,
@@ -171,6 +112,8 @@ impl Profile {
     }
     pub fn at(path: &Path) -> Result<Self> {
         ensure(path.is_absolute())?;
+        #[cfg(windows)]
+        platform::profile(path)?;
         Ok(Self {
             root: private_dir(path)?,
         })

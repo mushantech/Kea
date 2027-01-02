@@ -1,5 +1,13 @@
 use super::*;
+#[cfg(unix)]
 use crate::agent::workspace::rust_runtime;
+#[cfg(windows)]
+fn rust_runtime() -> Option<()> {
+    // These probes require the optional offline Linux toolchain, not rustc.exe.
+    std::env::var_os("KEA_WSL_DISTRO")
+        .filter(|v| !v.is_empty())
+        .map(|_| ())
+}
 
 fn example(input: &str, expected: &str, holdout: bool) -> Case {
     Case {

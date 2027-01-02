@@ -58,8 +58,9 @@ function showContext() {
 }
 let metricModel
 function readLimit(e) {
-  if (e.model && metricModel !== e.model) {
-    metricModel = e.model
+  const id = (e.channelId || '') + '|' + e.model
+  if (e.model && metricModel !== id) {
+    metricModel = id
     if (reportedLimit) limitInput.value = limitInput.defaultValue
     reportedLimit = null
   }

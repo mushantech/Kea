@@ -60,6 +60,15 @@ def gateway(key, replies, protocol="chat"):
             payload = replies[i]
             if callable(payload):
                 payload = payload()
+            if isinstance(payload, tuple):
+                code, body, *headers = payload
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                for name, value in (headers[0] if headers else {}).items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+                return
             if isinstance(payload, int):
                 self.send_response(payload)
                 self.send_header("Location", "/other")
@@ -210,15 +219,36 @@ cat result.txt"""
 
     def test_duplicate_or_broken_call_cannot_execute_any_part(self):
         write = call("bash", {"script": "touch not-executed"})
-        for response in [tool(write)[:-1], tool(write, call("bash", {"script": "false"}, index=1)),
+        for response in [tool(write, call("bash", {"script": "false"}, index=1)),
                          tool(write, call("unknown", {}, "id-2", 1)),
-                         tool(call("install_tool", {"name": "jq"})), 307, 401, 429]:
+                         tool(call("install_tool", {"name": "jq"})), 307, 401, (429, {"error": {"code": "insufficient_quota"}}),
+                         (503, {}, {"Retry-After": "3800"})]:
             with gateway(self.key, [response]) as (url, seen):
                 self.configure(url)
                 self.run_task(ok=False)
             self.assertEqual(len(seen), 1)
             self.assertFalse((self.work / "not-executed").exists())
         self.assertEqual(self.cli("-w", self.work, "history")[0]["history"][-1]["status"], "failed")
+
+    def test_disconnect_retries_only_the_model_step_never_an_executed_command(self):
+        omitted = call("bash", {"script": "touch not-executed"})
+        write = call("bash", {"script": "printf once >> receipt"}, "write")
+        replies = [tool(omitted)[:-1], tool(write), [packet({"content": "interrupted"})],
+                   (429, {"error": {"type": "rate_limit_error"}}), 503, text("recovered")]
+        with gateway(self.key, replies) as (url, seen):
+            self.configure(url)
+            events = self.run_task()
+        self.assertEqual((self.work / "receipt").read_text(), "once")
+        self.assertFalse((self.work / "not-executed").exists())
+        self.assertEqual(len(seen), 6)
+        self.assertEqual(seen[0], seen[1])
+        self.assertTrue(all(payload == seen[2] for payload in seen[3:]))
+        retries = [e for e in events if e["kind"] == "retry"]
+        self.assertEqual([e["attempt"] for e in retries], [1, 1, 2, 3])
+        self.assertEqual([e["reason"] for e in retries], ["network", "network", "rate", "service"])
+        history = self.cli("-w", self.work, "history")[0]["history"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["answer"], "recovered")
 
     def test_feedback_promotes_rust_only_after_replay_then_rollback(self):
         advice = "Mention failing tests before total counts."

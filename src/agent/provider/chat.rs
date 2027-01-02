@@ -22,7 +22,10 @@ struct Sink<'a> {
 }
 impl Decoder {
     fn packet(&mut self, packet: Value, sink: &Sink<'_>, stream: bool) -> Result<()> {
-        if self.done || packet.get("error").is_some() {
+        if !packet["error"].is_null() {
+            return Err(super::retry::stream_error(&packet));
+        }
+        if self.done {
             return Err(INVALID_TURN);
         }
         if let Some((input, output)) = packet["usage"]["prompt_tokens"]
@@ -146,7 +149,10 @@ impl Decoder {
         Ok(())
     }
     fn finish(mut self, sink: &Sink<'_>) -> Result<Turn> {
-        if !self.done || !self.buffer.iter().all(u8::is_ascii_whitespace) {
+        if !self.done {
+            return Err(NETWORK);
+        }
+        if !self.buffer.iter().all(u8::is_ascii_whitespace) {
             return Err(INVALID_TURN);
         }
         let reason = self.reason.as_deref().ok_or(INVALID_TURN)?;
@@ -194,7 +200,8 @@ pub(super) async fn decode(
     {
         let bytes = super::limited(response, HARD).await?;
         d.packet(
-            serde_json::from_slice(&bytes).map_err(|_| INVALID_TURN)?,
+            serde_json::from_slice(&bytes)
+                .map_err(|e| if e.is_eof() { NETWORK } else { INVALID_TURN })?,
             &sink,
             false,
         )?;

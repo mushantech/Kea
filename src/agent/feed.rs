@@ -6,6 +6,7 @@ pub(super) struct Feed<'a> {
     sink: &'a dyn Fn(&Value),
     entries: RefCell<Vec<Value>>,
     pub(super) working: Option<&'a dyn Fn(Value)>,
+    pub(super) recovery: Option<&'a super::Recovery>,
 }
 impl<'a> Feed<'a> {
     pub(super) fn observe(sink: &'a dyn Fn(&Value)) -> Self {
@@ -13,6 +14,7 @@ impl<'a> Feed<'a> {
             sink,
             entries: RefCell::default(),
             working: None,
+            recovery: None,
         }
     }
     #[cfg(test)]

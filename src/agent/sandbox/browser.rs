@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{Read, Seek, Write},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -273,14 +272,11 @@ pub(in crate::agent) async fn run(ws: &Workspace, plan: &Plan) -> Result<Value> 
     input.flush()?;
     input.rewind()?;
     let mut output = tempfile::tempfile()?;
-    let child = cmd
-        .process_group(0)
-        .stdin(Stdio::from(input))
+    cmd.stdin(Stdio::from(input))
         .stdout(output.try_clone()?)
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| OFFLINE)?;
-    let exit = Process::new(child, unit, Duration::from_secs(25))
+        .stderr(Stdio::null());
+    let exit = Process::spawn(cmd, unit, Duration::from_secs(25))
+        .map_err(|_| OFFLINE)?
         .wait_async(|| false)
         .await?;
     if exit.timed_out {

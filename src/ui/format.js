@@ -32,6 +32,15 @@ function mediaToken(t) {
     link.href = href
     link.target = '_blank'
     link.rel = 'noopener noreferrer'
+    if (window.kea?.ui?.openExternal && !kea.preview) {
+      link.addEventListener('click', (event) => {
+        event.preventDefault()
+        kea.ui.openExternal(href).catch((error) => {
+          const status = element('span', error.message, 'note')
+          link.after(status)
+        })
+      })
+    }
     link.title = t.title || href
     if (t.tokens.some((part) => part.type === 'image')) {
       const group = element('span')

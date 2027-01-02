@@ -1,5 +1,6 @@
 //! A single atomic profile binds credentials to a protocol and exact URL.
 //! Project files and environment defaults never choose a destination for a saved key.
+pub mod desktop;
 mod models;
 use crate::{
     Profile,
@@ -17,18 +18,33 @@ use zeroize::{Zeroize, Zeroizing};
 pub enum Provider {
     /// Compatible /chat/completions with Bearer authentication.
     Chat,
+    /// OpenAI-compatible /responses with Bearer authentication.
+    Responses,
     /// /messages with x-api-key authentication.
     Messages,
     /// /messages with a Bearer gateway token.
     MessagesBearer,
+    /// Claude Platform user OAuth. Only valid on the official API domain.
+    #[value(skip)]
+    ClaudePlatform,
+}
+impl Provider {
+    pub fn messages(self) -> bool {
+        matches!(
+            self,
+            Self::Messages | Self::MessagesBearer | Self::ClaudePlatform
+        )
+    }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Credential {
     Key(String),
     Env(String),
     Local,
+    #[serde(skip)]
+    Desktop(Zeroizing<String>),
 }
 impl Drop for Credential {
     fn drop(&mut self) {
@@ -37,7 +53,7 @@ impl Drop for Credential {
         }
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub provider: Provider,
@@ -46,6 +62,8 @@ pub struct Config {
     pub max_output: Option<u32>,
     credential: Credential,
     binding: String,
+    #[serde(skip)]
+    desktop: Option<std::sync::Arc<desktop::Metadata>>,
 }
 
 fn loopback(url: &Url) -> bool {
@@ -86,6 +104,7 @@ impl Config {
             max_output: None,
             credential,
             binding: String::new(),
+            desktop: None,
         };
         cfg.binding = cfg.binding()?;
         cfg.validate_connection()?;
@@ -115,14 +134,22 @@ impl Config {
         {
             return Err(CONFIG);
         }
+        if self.provider == Provider::ClaudePlatform
+            && url.as_str() != "https://api.anthropic.com/v1"
+        {
+            return Err(CONFIG);
+        }
         let path = url.path().trim_end_matches('/');
-        let endpoint = if self.provider == Provider::Chat {
-            "/chat/completions"
-        } else {
-            "/messages"
+        let endpoint = match self.provider {
+            Provider::Chat => "/chat/completions",
+            Provider::Responses => "/responses",
+            _ => "/messages",
         };
         if !path.ends_with(endpoint) {
-            if path.ends_with("/messages") || path.ends_with("/chat/completions") {
+            if path.ends_with("/messages")
+                || path.ends_with("/chat/completions")
+                || path.ends_with("/responses")
+            {
                 return Err(CONFIG);
             }
             let base = if path.is_empty() { "/v1" } else { path };
@@ -134,7 +161,7 @@ impl Config {
         if !models::valid_id(&self.model)
             || matches!(&self.credential, Credential::Key(key) if self.model.contains(key))
             || self.max_output == Some(0)
-            || (self.provider != Provider::Chat && self.max_output.is_none())
+            || (self.provider.messages() && self.max_output.is_none())
         {
             return Err(CONFIG);
         }
@@ -154,15 +181,23 @@ impl Config {
                 Err(CONFIG)
             }
             Credential::Key(key) => valid_key(key),
+            Credential::Desktop(key) if !key.is_empty() => valid_key(key),
+            Credential::Desktop(_) if !loopback(&self.endpoint()?) => Err(CONFIG),
             _ => Ok(()),
         }
     }
     pub fn save(&self, profile: &Profile) -> Result<()> {
         self.validate()?;
+        if self.desktop.is_some() {
+            return desktop::select(self);
+        }
         let bytes = Zeroizing::new(serde_json::to_vec_pretty(self).map_err(|_| CONFIG)?);
         storage::save(&profile.root.join("config.json"), &bytes)
     }
     pub fn load(profile: &Profile) -> Result<Self> {
+        if let Some(config) = desktop::current()? {
+            return Ok(config);
+        }
         let path = profile.root.join("config.json");
         if !path.try_exists()? {
             return Err(UNCONFIGURED);
@@ -178,13 +213,17 @@ impl Config {
             Credential::Local => return Ok(Zeroizing::new(String::new())),
             Credential::Env(name) => std::env::var(name).map_err(|_| CONFIG)?,
             Credential::Key(value) => value.clone(),
+            Credential::Desktop(value) => return desktop::secret(self, value),
         });
         valid_key(&value)?;
         Ok(value)
     }
     pub(crate) fn authenticate(&self, mut request: RequestBuilder, key: &str) -> RequestBuilder {
-        if self.provider != Provider::Chat {
+        if self.provider.messages() {
             request = request.header("anthropic-version", "2023-06-01");
+        }
+        if self.provider == Provider::ClaudePlatform {
+            request = request.header("anthropic-beta", "oauth-2025-04-20");
         }
         if key.is_empty() {
             request
@@ -204,6 +243,7 @@ impl Config {
     }
     pub fn has_auth(&self) -> bool {
         !matches!(self.credential, Credential::Local)
+            && !matches!(&self.credential, Credential::Desktop(k) if k.is_empty())
     }
 }
 fn valid_key(key: &str) -> Result<()> {
@@ -216,7 +256,9 @@ fn valid_key(key: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[cfg(unix)]
     #[test]
     fn private_secret_is_bound_to_its_destination() {
         let tmp = tempfile::tempdir().unwrap();

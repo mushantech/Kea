@@ -16,7 +16,7 @@ use crate::{
 };
 use feed::Feed;
 pub use feed::append_event;
-pub use provider::Effort;
+pub use provider::{Effort, Recovery};
 use sandbox::{Workspace, browser, workspace};
 use serde_json::{Value, json};
 pub use session::{
@@ -25,6 +25,14 @@ pub use session::{
 };
 use std::{future::Future, path::PathBuf, time::Duration};
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Work {
+    #[default]
+    Standard,
+    Persistent,
+}
+
 #[derive(Default, Clone)]
 pub struct Options {
     pub session: Option<String>,
@@ -32,7 +40,24 @@ pub struct Options {
     pub offline: bool,
     /// Opt in for this invocation only. Never derived from a project or a prompt.
     pub full_access: bool,
+    /// Require an independent review before dispatching a local tool.
+    pub approve: bool,
+    pub work: Work,
+    pub resume: Option<String>,
+    pub recovery: std::sync::Arc<Recovery>,
     pub effort: Effort,
+}
+
+/// Describe the isolated mode separately from granted host access.
+pub fn isolated_shell() -> &'static str {
+    #[cfg(windows)]
+    return if sandbox::wsl::distribution().is_some() {
+        "wsl"
+    } else {
+        "none"
+    };
+    #[cfg(unix)]
+    "native"
 }
 
 pub fn request_id() -> Result<String> {
@@ -107,15 +132,16 @@ impl Agent {
         )?;
         let node = runtime::node();
         let mut ws = Workspace::new(node.as_deref())?;
-        storage::ensure(!(self.options.offline && self.options.full_access))?;
-        ws.full_access = self.options.full_access;
+        storage::ensure(!(self.options.approve && self.options.full_access))?;
+        ws.full_access = self.options.full_access || self.options.approve;
+        storage::ensure(!(self.options.offline && ws.full_access))?;
         ws.ui = Some(ui::open(&self.profile)?);
         if !self.options.offline && !ws.full_access {
             #[cfg(target_os = "linux")]
             if node.is_some() {
                 ws.enable_web()?;
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
             ws.enable_web()?;
         }
         let connection = provider::Connection::open(
@@ -142,10 +168,19 @@ impl Agent {
         ws.persistent = true;
         let mut feed = Feed::observe(sink);
         feed.working = interaction.working;
-        session.start(id, goal, &config.model, &feed, interaction.revision)?;
-        feed.emit(json!({"kind":"session","name":name,"workspace":ws.work,"model":config.model,"partialContext":session.partial()}));
+        feed.recovery = Some(&self.options.recovery);
+        session.start(
+            id,
+            goal,
+            &config.model,
+            &feed,
+            interaction.revision,
+            &self.options,
+        )?;
+        feed.emit(json!({"kind":"session","name":name,"workspace":ws.work,"model":config.model,"work":self.options.work,"resumes":self.options.resume,"partialContext":session.partial()}));
         let task = task::Task {
             ws,
+            options: &self.options,
             connection,
             profile: &self.profile,
             session: &name,
@@ -155,7 +190,7 @@ impl Agent {
         let result = tokio::select! {
             biased;
             _=stop=>Err(CANCELED),
-            done=task.execute(goal,session.prior())=>done,
+            done=task.execute(goal,&mut session)=>done,
         };
         session.finish(&result, &feed)?;
         drop(session);
@@ -167,11 +202,52 @@ impl Agent {
 }
 
 fn browser_available(ws: &Workspace) -> bool {
+    #[cfg(windows)]
+    if !ws.full_access {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     if runtime::browsers().is_none() {
         return false;
     }
     ws.node.is_some() && browser::runtime().is_some()
+}
+
+/// Desktop quality checks share the actual chat provider implementation.
+/// This code path never opens a profile, workspace, conversation or tool.
+pub async fn probe(input: &str) -> Result<Value> {
+    use crate::config::{Credential, Provider};
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Probe {
+        provider: Provider,
+        base_url: String,
+        secret: String,
+        model: Option<String>,
+        max_output: Option<u32>,
+        effort: Option<Effort>,
+        prompt: Option<String>,
+    }
+    let params: Probe = serde_json::from_str(input).map_err(|_| crate::error::INVALID)?;
+    let auth = if params.secret.is_empty() {
+        Credential::Local
+    } else {
+        Credential::Key(params.secret)
+    };
+    let Some(prompt) = params.prompt else {
+        let cfg = Config::connection(params.provider, params.base_url, auth)?;
+        return Ok(json!({"models":cfg.models().await?}));
+    };
+    let cfg = Config::new(
+        params.provider,
+        params.base_url,
+        params.model.ok_or(crate::error::CONFIG)?,
+        params.max_output,
+        auth,
+    )?;
+    let provider =
+        provider::Connection::open(&cfg, params.effort.unwrap_or_default(), Default::default())?;
+    Ok(json!({"text":provider.query(prompt,None).await?.content}))
 }
 
 /// This check never contacts the model or a public site.
@@ -183,6 +259,15 @@ pub async fn doctor(profile: &Profile) -> Result<Value> {
         Err(e) if e == UNCONFIGURED => json!({"configured":false}),
         Err(e) => return Err(e),
     };
+    #[cfg(windows)]
+    if isolated_shell() == "none" {
+        let bash = sandbox::local_bash_exists();
+        return Ok(
+            json!({"profile":profile.path(),"model":config,"sandbox":"not configured","localBash":bash,
+            "tools":if bash {vec!["Git Bash available in Approve for me or Full access"]} else {vec![]},
+            "browser":false,"harness":harness::history(profile)?["revision"]}),
+        );
+    }
     let node = runtime::node();
     let ws = Workspace::new(node.as_deref())?;
     let probe = r#"set -e

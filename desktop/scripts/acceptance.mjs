@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+const chat = /^http:\/\/127\.0\.0\.1:\d+\//
+const settings = /^kea:\/\/settings\/connection\/index\.html/
+async function capture(page, name) {
+  if (process.env.KEA_SCREENSHOTS)
+    await page.screenshot({ path: join(process.env.KEA_SCREENSHOTS, name + '.png') })
+}
+function packet(delta, finish_reason = null) {
+  return 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'
+}
+function answer(res, content) {
+  res.end(packet({ content }, 'stop') + 'data: [DONE]\n\n')
+}
+function reply(i, body, res) {
+  res.setHeader('Content-Type', 'text/event-stream')
+  if (i === 1) return res.end(packet({ content: 'First attempt' }))
+  if (i === 2) return answer(res, 'Welcome back.')
+  const command = (name, data) => {
+    const call = {
+      type: 'function',
+      id: 'fixture-' + i,
+      index: 0,
+      function: { name, arguments: JSON.stringify(data) },
+    }
+    res.end(packet({ tool_calls: [call] }, 'tool_calls') + 'data: [DONE]\n\n')
+  }
+  const check = (decision, reason) => {
+    assert(!body.tools)
+    assert.equal(body.messages.length, 2)
+    const review = JSON.parse(body.messages.at(-1).content)
+    assert.equal(Boolean(review.proposal), decision === 'approve')
+    answer(res, JSON.stringify({ decision, reason }))
+  }
+  if (i === 3) {
+    assert(body.tools.some((t) => t.function.name === 'computer'))
+    return command('bash', {
+      script:
+        'set -eu\ntest -n "$BASH_VERSION"\ntest -f "$KEA_UI/API.md"\ngit --version\nprintf "Bash is ready" ',
+    })
+  }
+  if (i === 4 || i === 6) return check('approve', 'Relevant local status check.')
+  if (i === 5) {
+    const result = JSON.parse(body.messages.at(-1).content)
+    assert.equal(result.exitCode, 0)
+    assert.match(result.stdout, /git version/)
+    assert.match(result.stdout, /Bash is ready/)
+    return command('computer', { action: 'status' })
+  }
+  if (i === 7) {
+    const status = JSON.parse(body.messages.at(-1).content)
+    assert.equal(status.backend, process.platform === 'win32' ? 'Windows' : 'macOS')
+    assert(!status.jpeg)
+    return answer(res, 'System status checked.')
+  }
+  if (i === 8) return check('continue', 'Summarize the test result.')
+  if (i === 9) return answer(res, 'Bash and Git verified.')
+  if (i === 10) return check('complete', 'Local tools have been verified.')
+  assert(!body.tools)
+  assert.equal(body.messages.length, 1)
+  answer(res, 'Intentional miss for a local diagnostic.')
+}
+async function pick(page, frame, option, value) {
+  await frame.locator('#' + option + ':enabled').click()
+  if (option === 'access')
+    page.once('dialog', async (d) => {
+      await d.accept()
+    })
+  await frame.locator('#items [data-id="' + value + '"]').click()
+  await frame.locator('#' + option + '[data-mode="' + value + '"]').waitFor()
+}
+async function ui({ start, user, api, key, calls, discovery }) {
+  let app = await start()
+  try {
+    const page = await app.page(settings)
+    await page.locator('#cc-list').getByText('Test connection', { exact: true }).waitFor()
+    assert.equal(discovery(), 0)
+    assert.equal(await page.locator('#cc-list input:checked').count(), 0)
+    assert(
+      !JSON.stringify(await page.evaluate(() => window.keaDesktop.invoke('state'))).includes(key),
+    )
+    console.log('Found the CC Switch fixture without sending any requests.')
+    await capture(page, 'desktop-start')
+    await page.locator('#add-api').click()
+    await page.locator('#api-label').fill('My model')
+    await page.locator('#api-base').fill(api)
+    await page.locator('#api-protocol').selectOption('chat')
+    await page.locator('#api-key').fill(key)
+    await page.locator('#api-connect').click()
+    await page.locator('#api[open]').waitFor({ state: 'detached' })
+    await page.locator('#start-chat:enabled').waitFor()
+    assert.equal(await page.locator('#current-model').textContent(), 'local-demo')
+    assert.equal(discovery(), 1)
+    assert(!(await page.locator('#api-key').inputValue()), 'API key input was not cleared.')
+    await page.locator('#start-chat').click()
+    const view = await app.page(chat)
+    const frame = view.frameLocator('iframe')
+    await frame.locator('#access:enabled').waitFor()
+    assert(!(await readFile(join(user, 'channels.v1'))).includes(key))
+    assert.equal(await frame.locator('body').evaluate(() => typeof window.keaDesktop), 'undefined')
+    await capture(view, 'desktop-chat')
+    await frame.locator('#input').fill('Continue on a broken connection')
+    await frame.locator('#input').press('Enter')
+    await frame.getByText('Welcome back.', { exact: true }).waitFor()
+    assert.equal(calls(), 2)
+    await frame.locator('.interrupted-stream').waitFor()
+    await pick(view, frame, 'access', 'approve')
+    await pick(view, frame, 'work', 'persistent')
+    await frame.locator('#input').fill('Check Bash, Git and desktop status.')
+    await frame.locator('#input').press('Enter')
+    await frame.getByText('Goal checked', { exact: true }).waitFor({ timeout: 60000 })
+    assert.equal(calls(), 10)
+    await capture(view, 'desktop-persistent')
+    console.log('Local Bash, Git, desktop status, per-tool approvals and Persistent checks OK.')
+    await frame.locator('#settings').click()
+    const next = await app.page(settings)
+    await next.locator('#cc-list input').check()
+    await next.locator('#import').click()
+    await next.locator('#cc-list').getByText('Imported', { exact: true }).waitFor()
+    assert.equal(discovery(), 2)
+    await next.locator('[data-tab="checks"]').click()
+    await next.locator('#fingerprint:enabled').waitFor()
+    await next.locator('#seed').fill('installed-probe')
+    await next.locator('#reasoning').click()
+    await next.locator('#reports .review').waitFor({ timeout: 45000 })
+    assert.equal(calls(), 16)
+    await next.locator('#fingerprint').click()
+    await next.locator('#reports .inconclusive').waitFor({ timeout: 45000 })
+    assert.equal(calls(), 19)
+    await frame.locator('#model[title*="paused"]').waitFor()
+    await capture(next, 'desktop-checks')
+    console.log(
+      'CC import, six reasoning requests, three fingerprint requests and learning protection OK.',
+    )
+    await next.locator('[data-tab="learning"]').click()
+    await capture(next, 'desktop-learning')
+    console.log('Custom API, /models, private store, chat, interrupted streaming, Settings OK.')
+  } finally {
+    await app.close()
+  }
+  app = await start()
+  try {
+    const view = await app.page(chat)
+    await view.frameLocator('iframe').getByText('Welcome back.', { exact: true }).waitFor()
+    assert.equal(calls(), 19)
+    await view.frameLocator('iframe').locator('#access[data-mode="sandbox"]').waitFor()
+    console.log('Relaunch preserved the conversation without replay.')
+  } finally {
+    await app.close()
+  }
+}
+export const acceptance = { reply, ui }

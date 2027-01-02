@@ -10,7 +10,14 @@ fn answered(p: &Profile, request: &str, answer: &str, revise: Option<Revision>) 
     let mut chat = Session::open(p, "chat", None)?;
     let id = storage::new_id()?;
     let feed = Feed::new();
-    chat.start(&id, request, "fixture", &feed, revise.as_ref())?;
+    chat.start(
+        &id,
+        request,
+        "fixture",
+        &feed,
+        revise.as_ref(),
+        &Default::default(),
+    )?;
     let context = Context::new(json!({}), chat.prior(), request);
     chat.finish(
         &Ok(Completion {
@@ -88,6 +95,7 @@ fn failed_or_interrupted_edit_does_not_replace_last_good_context() -> Result<()>
                 at: a.clone(),
                 head,
             }),
+            &Default::default(),
         )?;
         assert!(s.prior().is_empty());
         assert_eq!(

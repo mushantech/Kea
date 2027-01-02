@@ -3,16 +3,20 @@
 use super::{Config, Provider};
 use crate::error::{CONFIG, NETWORK, Result};
 use reqwest::{Client, Url, redirect::Policy};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
     pub id: String,
     pub max_output: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -33,8 +37,12 @@ fn parse(page: &Value, key: &str, seen: &mut HashSet<String>, out: &mut Vec<Mode
         .or_else(|| page.as_array())
         .ok_or(NETWORK)?;
     for row in rows {
+        if row["supported_in_api"] == false || row["visibility"] == "hide" {
+            continue;
+        }
         let Some(id) = row["id"]
             .as_str()
+            .or_else(|| row["slug"].as_str())
             .or_else(|| row["name"].as_str())
             .or_else(|| row.as_str())
         else {
@@ -51,11 +59,43 @@ fn parse(page: &Value, key: &str, seen: &mut HashSet<String>, out: &mut Vec<Mode
         ]);
         let context_window = first_limit(&[
             &row["context_window"],
+            &row["max_input_tokens"],
             &row["context_length"],
             &row["context_window_tokens"],
             &row["top_provider"]["context_length"],
         ]);
+        let mut efforts = vec![];
+        for value in [
+            "supported_reasoning_efforts",
+            "supported_reasoning_levels",
+            "reasoning_efforts",
+        ]
+        .iter()
+        .filter_map(|field| row.get(*field)?.as_array())
+        .flatten()
+        {
+            if let Some(name) = value.as_str().or_else(|| value["effort"].as_str())
+                && matches!(name, "low" | "medium" | "high" | "xhigh" | "max")
+                && !efforts.iter().any(|existing| existing == name)
+            {
+                efforts.push(name.to_owned());
+            }
+        }
+        let display_name = row["display_name"]
+            .as_str()
+            .filter(|name| {
+                !name.is_empty()
+                    && name.len() <= 256
+                    && !name.chars().any(|c| {
+                        c.is_control()
+                            || matches!(c, '\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                    })
+                    && (key.is_empty() || !name.contains(key))
+            })
+            .map(str::to_owned);
         out.push(Model {
+            efforts,
+            display_name,
             id: id.into(),
             max_output,
             context_window,
@@ -77,6 +117,9 @@ impl Config {
         Ok(url)
     }
     pub async fn models(&self) -> Result<Vec<Model>> {
+        if let Some(meta) = &self.desktop {
+            return Ok(meta.models.clone());
+        }
         let key = self.secret()?;
         let client = Client::builder()
             .no_proxy()
@@ -137,6 +180,30 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn desktop_catalog_reads_provider_limits_and_supported_efforts() -> Result<()> {
+        let mut list = vec![];
+        parse(
+            &json!({"models":[
+                {"slug":"demo","display_name":"Demo model","supported_reasoning_levels":[{"effort":"high"},"medium","high","other"]},
+                {"id":"native","max_input_tokens":200000,"max_tokens":64000,"display_name":"my-private-value"},
+                {"id":"unavailable","supported_in_api":false},
+                {"id":"hidden","visibility":"hide"}
+            ]}),
+            "private",
+            &mut HashSet::new(),
+            &mut list,
+        )?;
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "demo");
+        assert_eq!(list[0].efforts, ["high", "medium"]);
+        assert!(list[1].display_name.is_none());
+        assert_eq!(
+            (list[1].context_window, list[1].max_output),
+            (Some(200000), Some(64000))
+        );
+        Ok(())
+    }
+    #[test]
     fn models_never_change_gateway_prefix() -> Result<()> {
         for (provider, path, expected) in [
             (Provider::Chat, "", "/v1/models"),
@@ -171,16 +238,22 @@ mod tests {
             vec![
                 Model {
                     id: "a".into(),
+                    display_name: None,
+                    efforts: vec![],
                     max_output: Some(123),
                     context_window: None,
                 },
                 Model {
                     id: "b".into(),
+                    display_name: None,
+                    efforts: vec![],
                     max_output: None,
                     context_window: Some(30000),
                 },
                 Model {
                     id: "c".into(),
+                    display_name: None,
+                    efforts: vec![],
                     max_output: Some(8000),
                     context_window: Some(64000),
                 }

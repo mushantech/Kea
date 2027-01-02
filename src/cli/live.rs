@@ -2,7 +2,7 @@
 //! under the state lock so a reconnect never falls between history and live data.
 use kea::{
     Profile,
-    agent::{self, Agent, Effort, Options},
+    agent::{self, Agent, Effort, Options, Work},
     config::{Config, Model},
     error::{BUSY, INVALID, Problem, Result, STORAGE},
 };
@@ -23,21 +23,34 @@ pub(super) enum Access {
     Offline,
     #[default]
     Sandbox,
+    Approve,
     Full,
 }
 impl Access {
-    pub const ALL: [Self; 3] = [Self::Sandbox, Self::Offline, Self::Full];
+    pub const ALL: [Self; 4] = [Self::Sandbox, Self::Offline, Self::Approve, Self::Full];
     pub fn label(self) -> &'static str {
         match self {
+            Self::Sandbox if agent::isolated_shell() == "none" => "Chat only",
+            Self::Sandbox if agent::isolated_shell() == "wsl" => "WSL sandbox",
             Self::Sandbox => "Sandbox",
             Self::Offline => "Offline tools",
+            Self::Approve => "Approve for me",
             Self::Full => "Full access",
         }
     }
     pub fn detail(self) -> &'static str {
         match self {
+            Self::Sandbox | Self::Offline if agent::isolated_shell() == "none" => {
+                "Conversation tools. Choose Approve for me or Full access to run Git Bash."
+            }
+            Self::Sandbox | Self::Offline if agent::isolated_shell() == "wsl" => {
+                "Isolated WSL2 tools without network access."
+            }
             Self::Sandbox => "Project files and personal UI. Public web via proxy.",
             Self::Offline => "Project files and personal UI. Only model requests go online.",
+            Self::Approve => {
+                "Local user access. A separate model call reviews each tool. Errors are possible."
+            }
             Self::Full => {
                 "Run as you. Local files, direct network and desktop. Tool results and requested screenshots go to your provider."
             }
@@ -46,6 +59,7 @@ impl Access {
 }
 struct Active {
     id: String,
+    recovery: Arc<agent::Recovery>,
     cancel: Option<oneshot::Sender<()>>,
     working: Option<Arc<Value>>,
     suffix: Option<Vec<Value>>,
@@ -53,6 +67,7 @@ struct Active {
 struct State {
     history: Vec<Value>,
     access: Access,
+    work: Work,
     model: String,
     effort: Effort,
     active: Option<Active>,
@@ -91,8 +106,9 @@ impl Live {
             } else {
                 Access::Sandbox
             },
+            effort: kea::config::desktop::effective_effort(&cfg.model, options.effort),
             model: cfg.model,
-            effort: options.effort,
+            work: options.work,
             active: None,
             closed: false,
         };
@@ -128,14 +144,17 @@ impl Live {
     }
     pub fn refresh_model(&self, model: &str) {
         let mut s = self.state();
-        if s.active.is_none() && s.model != model {
+        if s.active.is_none() {
             s.model = model.to_owned();
+            s.effort = kea::config::desktop::effective_effort(model, s.effort);
             self.emit(self.settings(&s));
         }
     }
     fn settings(&self, s: &State) -> Value {
-        json!({"kind":"settings","session":self.0.session,"workspace":self.0.options.workspace,
-            "access":s.access,"effort":s.effort,"model":s.model})
+        let mut event = json!({"kind":"settings","session":self.0.session,"workspace":self.0.options.workspace,
+            "access":s.access,"isolatedShell":agent::isolated_shell(),"work":s.work,"effort":s.effort,"model":s.model});
+        kea::config::desktop::describe(&mut event);
+        event
     }
     fn snapshot(&self, s: &State) -> Value {
         let mut snapshot = self.settings(s);
@@ -204,8 +223,17 @@ impl Live {
             s.access = a;
         }
         if let Some(e) = effort {
-            s.effort = e;
+            s.effort = kea::config::desktop::effective_effort(&s.model, e);
         }
+        self.emit(self.settings(&s));
+        Ok(())
+    }
+    pub fn set_work(&self, work: Work) -> Result<()> {
+        let mut s = self.state();
+        if s.active.is_some() || s.closed {
+            return Err(BUSY);
+        }
+        s.work = work;
         self.emit(self.settings(&s));
         Ok(())
     }
@@ -223,16 +251,43 @@ impl Live {
         }
         cfg.check_prompt(&model.id)?;
         cfg.model = model.id.clone();
-        if cfg.provider != kea::config::Provider::Chat && model.max_output.is_some() {
+        if cfg.provider.messages() && model.max_output.is_some() {
             cfg.max_output = model.max_output;
         }
         cfg.save(self.profile())?;
         s.model = cfg.model;
+        s.effort = kea::config::desktop::effective_effort(&s.model, s.effort);
         self.emit(self.settings(&s));
         Ok(())
     }
     pub fn start(&self, id: String, request: String, expected: Access) -> Result<()> {
-        self.submit(id, request, expected, None)
+        self.submit(id, request, expected, None, None)
+    }
+    pub fn resume(&self, id: String, from: String, expected: Access) -> Result<()> {
+        let goal = {
+            let s = self.state();
+            if let Some(repeated) = s.history.iter().find(|e| e["id"] == id) {
+                return if repeated["resumes"] == from {
+                    Ok(())
+                } else {
+                    Err(INVALID)
+                };
+            }
+            let entry = s.history.last().ok_or(agent::STALE)?;
+            if entry["id"] != from
+                || entry["work"] != "persistent"
+                || !entry["replaces"].is_null()
+                || !matches!(entry["status"].as_str(), Some("failed" | "interrupted"))
+                    && !matches!(
+                        entry["stats"]["outcome"].as_str(),
+                        Some("blocked" | "unverified")
+                    )
+            {
+                return Err(agent::STALE);
+            }
+            entry["request"].as_str().ok_or(INVALID)?.to_owned()
+        };
+        self.submit(id, goal, expected, None, Some(from))
     }
     pub fn submit(
         &self,
@@ -240,6 +295,7 @@ impl Live {
         request: String,
         expected: Access,
         revision: Option<agent::Revision>,
+        resume: Option<String>,
     ) -> Result<()> {
         if id.len() != 32
             || !id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -254,6 +310,7 @@ impl Live {
         cfg.check_prompt(&request)?;
         if let Some(entry) = s.history.iter().find(|entry| entry["id"] == id) {
             return if entry["request"] == request
+                && entry["resumes"].as_str() == resume.as_deref()
                 && entry["replaces"].as_str() == revision.as_ref().map(|r| r.at.as_str())
                 && entry["base"].as_str() == revision.as_ref().map(|r| r.head.as_str())
             {
@@ -282,11 +339,22 @@ impl Live {
             ));
         }
         let mut options = self.0.options.clone();
-        options.effort = s.effort;
+        options.effort = kea::config::desktop::effective_effort(&cfg.model, s.effort);
+        if let Some(from) = &resume {
+            if s.history.last().is_none_or(|entry| entry["id"] != *from) {
+                return Err(agent::STALE);
+            }
+            s.work = Work::Persistent;
+            self.emit(self.settings(&s));
+        }
+        options.work = s.work;
+        options.resume.clone_from(&resume);
+        options.approve = s.access == Access::Approve;
         options.full_access = s.access == Access::Full;
         options.offline = s.access == Access::Offline;
         if cfg.model != s.model {
             s.model.clone_from(&cfg.model);
+            s.effort = options.effort;
             self.emit(self.settings(&s));
         }
         let suffix = if let Some(rev) = revision.as_ref() {
@@ -303,8 +371,10 @@ impl Live {
             None
         };
         let (stop, mut stopped) = oneshot::channel();
+        options.recovery = Arc::default();
         s.active = Some(Active {
             id: id.clone(),
+            recovery: options.recovery.clone(),
             cancel: Some(stop),
             working: None,
             suffix,
@@ -313,7 +383,7 @@ impl Live {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let mut entry = json!({"id":id,"started_ms":started,"status":"running","request":request,"events":[],"model":s.model,"access":s.access});
+        let mut entry = json!({"id":id,"started_ms":started,"status":"running","request":request,"events":[],"model":s.model,"access":s.access,"work":s.work,"effort":s.effort,"resumes":resume});
         if let Some(rev) = revision.as_ref() {
             entry["replaces"] = json!(rev.at);
             entry["base"] = json!(rev.head);
@@ -420,6 +490,24 @@ impl Live {
             }
         }
         self.emit(event);
+        if s.active.is_none()
+            && let Ok(config) = Config::load(self.profile())
+        {
+            s.model = config.model;
+            s.effort = kea::config::desktop::effective_effort(&s.model, s.effort);
+            self.emit(self.settings(&s));
+        }
+    }
+    pub fn retry(&self, id: &str, ticket: &str) -> Result<()> {
+        let s = self.state();
+        if let Some(active) = &s.active
+            && active.id == id
+            && active.cancel.is_some()
+            && active.recovery.now(ticket)
+        {
+            return Ok(());
+        }
+        Err(INVALID)
     }
     pub fn stop(&self, id: &str) -> Result<()> {
         let mut state = self.state();

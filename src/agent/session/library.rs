@@ -309,6 +309,7 @@ mod tests {
         let lookup = |p| open_file(&profile, "mine", Some(&project), p);
         let held = lookup("./图 表/data.csv")?;
         fs::rename(project.join("图 表"), project.join("old"))?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&private, project.join("图 表"))?;
         fs::write(project.join(".env"), "fixture")?;
         fs::hard_link(private.join("图 表/data.csv"), project.join("linked.csv"))?;

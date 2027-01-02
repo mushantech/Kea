@@ -5,16 +5,26 @@ use super::workspace::{self, Workspace};
 use crate::error::{INVALID, Problem, Result};
 use reqwest::StatusCode;
 use serde::Serialize;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::{
     io::{self, PipeWriter, Read, Seek, Write},
-    os::unix::process::{CommandExt, ExitStatusExt},
     process::Stdio,
     sync::mpsc,
     time::Duration,
 };
 
+#[cfg(windows)]
+pub(super) const HOST_BASH: Problem = Problem(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Git Bash could not start. Repair Kea or install Git for Windows, then retry.",
+);
+#[cfg(windows)]
+pub(in crate::agent) const ISOLATION: Problem = Problem(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Isolated Bash requires KEA_WSL_DISTRO, a trusted WSL2 distribution with bubblewrap and Windows interop disabled. No command ran. The user can also choose Approve for me or Full access for local Bash.",
+);
+#[cfg(unix)]
 pub(in crate::agent) const ISOLATION: Problem = Problem(
     StatusCode::SERVICE_UNAVAILABLE,
     "Isolated Bash could not start. Run kea doctor and verify the sandbox prerequisites.",
@@ -306,11 +316,6 @@ fn command(ws: &Workspace) -> Result<Command> {
     Ok(cmd)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn command(_ws: &Workspace) -> Result<Command> {
-    Err(ISOLATION)
-}
-
 impl Workspace {
     fn over_quota(&self) -> bool {
         (!self.persistent
@@ -326,8 +331,10 @@ impl Workspace {
             (super::host::bash(self)?, String::new())
         } else {
             let unit = format!("kea-run-{}.service", crate::storage::new_id()?);
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
             let cmd = command(self)?;
+            #[cfg(windows)]
+            let cmd = super::wsl::command(self, timeout)?;
             #[cfg(target_os = "linux")]
             let cmd = super::linux::command(self, &unit, timeout)?;
             (cmd, unit)
@@ -337,21 +344,35 @@ impl Workspace {
         stdin.rewind()?;
         let (out, stdout) = capture()?;
         let (err, stderr) = capture()?;
-        let child = cmd
-            .process_group(0)
-            .stdin(Stdio::from(stdin))
-            .stdout(out)
-            .stderr(err)
-            .spawn()
-            .map_err(|_| ISOLATION)?;
-        Ok((Process::new(child, unit, timeout), stdout, stderr))
+        cmd.stdin(Stdio::from(stdin)).stdout(out).stderr(err);
+        let process = Process::spawn(cmd, unit, timeout).map_err(|_| ISOLATION)?;
+        Ok((process, stdout, stderr))
     }
     pub fn bash(&self, script: &str, timeout: Duration) -> Result<Outcome> {
         let (process, out, err) = self.launch(script, timeout)?;
         outcome(process.wait(|| self.over_quota())?, out, err)
     }
     pub async fn bash_async(&self, script: &str, timeout: Duration) -> Result<Outcome> {
-        let (process, out, err) = self.launch(script, timeout)?;
+        let (process, out, err) = match self.launch(script, timeout) {
+            #[cfg(windows)]
+            Err(e) if e == ISOLATION || e == HOST_BASH => {
+                let message = if self.full_access {
+                    HOST_BASH
+                } else {
+                    ISOLATION
+                };
+                return Ok(Outcome {
+                    exit_code: Some(125),
+                    signal: None,
+                    stdout: String::new(),
+                    stderr: message.1.into(),
+                    timed_out: false,
+                    truncated: false,
+                    quota_exceeded: false,
+                });
+            }
+            other => other?,
+        };
         outcome(process.wait_async(|| self.over_quota()).await?, out, err)
     }
 }
@@ -365,7 +386,10 @@ fn outcome(exit: super::process::Exit, stdout: Capture, stderr: Capture) -> Resu
     let (stderr, err_cut) = output(stderr)?;
     Ok(Outcome {
         exit_code: status.code(),
-        signal: status.signal(),
+        #[cfg(unix)]
+        signal: std::os::unix::process::ExitStatusExt::signal(&status),
+        #[cfg(windows)]
+        signal: None,
         stdout,
         stderr,
         timed_out,

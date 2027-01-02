@@ -18,6 +18,7 @@ use unicode_width::UnicodeWidthStr;
 pub(super) enum Kind {
     Commands,
     Access,
+    Work,
     Effort,
     Model,
     Help,

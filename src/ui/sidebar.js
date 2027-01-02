@@ -11,7 +11,7 @@ function createSidebar({ notify }) {
     drafts = new Set()
   let updating = false,
     choosing = false
-  const name = (path) => path?.split('/').filter(Boolean).at(-1) || 'Open folder'
+  const name = (path) => path?.split(/[\\/]/).filter(Boolean).at(-1) || 'Open folder'
   const $text = (kind, text, cls) => {
     const node = document.createElement(kind)
     node.textContent = text

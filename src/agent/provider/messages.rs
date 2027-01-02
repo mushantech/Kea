@@ -118,7 +118,7 @@ impl Decoder {
             return Ok(());
         }
         if event == "error" {
-            return Err(NETWORK);
+            return Err(super::retry::stream_error(&frame));
         }
         if event == "message_start" && !self.started {
             let msg = &frame["message"];
@@ -248,7 +248,10 @@ impl Decoder {
         Ok(())
     }
     fn finish(mut self, target: &Target<'_>) -> Result<Turn> {
-        if !self.done || !self.buffer.iter().all(u8::is_ascii_whitespace) {
+        if !self.done {
+            return Err(NETWORK);
+        }
+        if !self.buffer.iter().all(u8::is_ascii_whitespace) {
             return Err(INVALID_TURN);
         }
         let stop = self.finish.as_deref().ok_or(INVALID_TURN)?;

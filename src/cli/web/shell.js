@@ -118,7 +118,26 @@ async function api(path, body, signal) {
       headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
-  const res = await fetch('/api/' + path, options)
+  // Only replay a submission with a stable server-side idempotency key.
+  // A reconnect cannot create another request or change its permissions.
+  const retryable =
+    path === 'action/' + session &&
+    ['send', 'revise', 'resume'].includes(body?.kind) &&
+    /^[a-f0-9]{32}$/.test(body.id)
+  const original = { session, port }
+  let res
+  for (let i = 0; ; i++) {
+    try {
+      res = await fetch('/api/' + path, options)
+      break
+    } catch (error) {
+      if (!(error instanceof TypeError) || !retryable || i >= 3) throw error
+      notify('Checking whether your message reached Kea…')
+      await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** i))
+      if (original.session !== session || original.port !== port || body.access !== current.access)
+        throw error
+    }
+  }
   if (!res.ok) {
     const detail = await res.json().catch(() => null)
     throw Error(detail?.error || 'Local request failed. Check the terminal and try again.')
@@ -128,7 +147,8 @@ async function api(path, body, signal) {
 const post = (message) => port?.postMessage(message)
 function accept(event) {
   if (event.kind === 'settings' || event.kind === 'snapshot') {
-    for (const key of ['session', 'model', 'access', 'effort']) current[key] = event[key]
+    for (const key of ['session', 'model', 'access', 'effort', 'work', 'channelId'])
+      current[key] = event[key]
     if (event.kind === 'snapshot') {
       connected = true
       active = event.active
@@ -195,7 +215,17 @@ async function follow(signal) {
     connected = false
     notify('Reconnecting to the local session…')
     post({ kind: 'disconnected' })
-    await new Promise((resolve) => setTimeout(resolve, 1200))
+    await new Promise((resolve) => {
+      function wake() {
+        clearTimeout(timeout)
+        removeEventListener('online', wake)
+        signal.removeEventListener('abort', wake)
+        resolve()
+      }
+      const timeout = setTimeout(wake, 1200)
+      addEventListener('online', wake, { once: true })
+      signal.addEventListener('abort', wake, { once: true })
+    })
   }
 }
 function reconnect() {
@@ -208,7 +238,16 @@ function authorize(text) {
   if (active) throw Error('A task is running. Your draft is saved.')
   if (source !== 'builtin') {
     if (!navigator.userActivation.isActive) throw Error('Send from the chat input.')
-    if (current.access === 'full' && !confirm('Run this request with full access?\n\n' + text))
+    if (
+      ['full', 'approve'].includes(current.access) &&
+      !confirm(
+        (current.access === 'full'
+          ? 'Run this request with full access?'
+          : 'Run this request with automatic approval review?') +
+          '\n\n' +
+          text,
+      )
+    )
       throw Error('Request cancelled. Your draft is saved.')
   }
 }

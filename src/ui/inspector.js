@@ -34,6 +34,7 @@ function createInspector({ current }) {
     switch (block.type) {
       case 'image':
         return '[Image sent to model · pixels omitted]'
+      case 'input_text':
       case 'text':
         return block.text
       case 'tool_result':
@@ -52,6 +53,16 @@ function createInspector({ current }) {
     if (data.tools?.length) body.append(detail('Available tools', data.tools.join(' · '), 'tools'))
     for (const message of data.messages) {
       if (message.role === 'system') continue
+      if (message.type === 'function_call') {
+        body.append(
+          detail(message.name + ' · ' + message.call_id, message.arguments, message.call_id),
+        )
+        continue
+      }
+      if (message.type === 'function_call_output') {
+        body.append(row('Tool result', message.output, message.call_id))
+        continue
+      }
       const role =
         { user: 'You / runtime', assistant: 'Kea', tool: 'Tool result' }[message.role] ||
         message.role

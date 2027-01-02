@@ -27,6 +27,22 @@ function createSessionApi({ api, sidebar, inspect, authorize, current }) {
       if (!valid(session, /^[a-zA-Z0-9_-]{1,80}$/)) throw Error(invalid)
       let value, later
       switch (method) {
+        case 'openSettings':
+          if (!navigator.userActivation.isActive) throw Error('Click Settings in this chat.')
+          if (window.keaDesktop) await window.keaDesktop.openSettings()
+          value = { desktop: Boolean(window.keaDesktop) }
+          break
+        case 'openExternal': {
+          if (!navigator.userActivation.isActive || typeof p.url !== 'string')
+            throw Error('Click a web link in this chat.')
+          const url = new URL(p.url)
+          if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+            throw Error('Use an HTTP or HTTPS URL without credentials.')
+          if (window.keaDesktop) await window.keaDesktop.openExternal(url.href)
+          else window.open(url.href, '_blank', 'noopener,noreferrer')
+          value = { requested: true }
+          break
+        }
         case 'readFile':
         case 'openFile':
         case 'downloadFile':
@@ -52,10 +68,20 @@ function createSessionApi({ api, sidebar, inspect, authorize, current }) {
         }
         case 'setModel':
         case 'setAccess':
+        case 'setWork':
         case 'setEffort': {
           if (!navigator.userActivation.isActive)
             throw Error('Change this setting from the current chat.')
           if (typeof p.value !== 'string' || session !== origin.session) throw Error(invalid)
+          if (
+            method === 'setAccess' &&
+            p.value === 'approve' &&
+            origin.access !== 'approve' &&
+            !confirm(
+              'Enable Approve for me in this chat?\n\nA separate model call reviews each tool. Approved actions run with your account’s local files, network and desktop access. A model can make mistakes. Each review uses provider credits.',
+            )
+          )
+            throw Error('Automatic approval was not enabled.')
           if (method === 'setAccess' && p.value === 'full' && origin.access !== 'full') {
             if (
               !confirm(
@@ -69,7 +95,9 @@ function createSessionApi({ api, sidebar, inspect, authorize, current }) {
               ? { kind: 'model', id: p.value }
               : method === 'setAccess'
                 ? { kind: 'access', access: p.value }
-                : { kind: 'effort', effort: p.value }
+                : method === 'setWork'
+                  ? { kind: 'work', work: p.value }
+                  : { kind: 'effort', effort: p.value }
           value = await (await api('action/' + origin.session, action)).json()
           break
         }
@@ -131,6 +159,37 @@ function createSessionApi({ api, sidebar, inspect, authorize, current }) {
           })
           if (method === 'archive' && session === origin.session) later = sidebar.leaveArchived
           break
+        case 'retry':
+          if (
+            session !== origin.session ||
+            !valid(p.id, operation) ||
+            !valid(p.ticket, operation) ||
+            !navigator.userActivation.isActive
+          )
+            throw Error(invalid)
+          value = await (
+            await api('action/' + session, { kind: 'retry', id: p.id, ticket: p.ticket })
+          ).json()
+          break
+        case 'resume': {
+          if (
+            !valid(p.operation, operation) ||
+            !valid(p.from, operation) ||
+            session !== origin.session ||
+            !navigator.userActivation.isActive
+          )
+            throw Error(invalid)
+          authorize('Resume the last persistent request using its saved progress.')
+          value = await (
+            await api('action/' + origin.session, {
+              kind: 'resume',
+              id: p.operation,
+              from: p.from,
+              access: origin.access,
+            })
+          ).json()
+          break
+        }
         case 'edit': {
           if (
             !valid(p.operation, operation) ||

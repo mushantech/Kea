@@ -53,7 +53,7 @@ pub const SECRET: Problem = Problem(
 );
 pub const CONFIG: Problem = Problem(
     StatusCode::BAD_REQUEST,
-    "Check the provider URL, model and key using kea init. Use HTTPS or a loopback address.",
+    "Check the provider URL, model and sign-in in Settings or use kea init in the terminal.",
 );
 pub const UNCONFIGURED: Problem = Problem(
     StatusCode::NOT_FOUND,

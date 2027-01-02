@@ -39,10 +39,14 @@ fn ask(label: &str) -> Result<String> {
 pub(super) async fn setup(profile: &Profile, setup: Setup) -> Result<Value> {
     let provider = match setup.provider {
         Some(p) => p,
-        None => match ask("Protocol [chat / messages / messages-bearer, default chat]")?.as_str() {
-            "" => Provider::Chat,
-            s => Provider::from_str(s, true).map_err(|_| CONFIG)?,
-        },
+        None => {
+            match ask("Protocol [chat / responses / messages / messages-bearer, default chat]")?
+                .as_str()
+            {
+                "" => Provider::Chat,
+                s => Provider::from_str(s, true).map_err(|_| CONFIG)?,
+            }
+        }
     };
     let base = match setup.base_url {
         Some(s) => s,
@@ -88,7 +92,7 @@ pub(super) async fn setup(profile: &Profile, setup: Setup) -> Result<Value> {
                 if interactive {
                     eprintln!("  Selected {}", choice.id);
                 }
-                if provider != Provider::Chat {
+                if provider.messages() {
                     limit = limit.or(choice.max_output);
                 }
                 choice.id.clone()
@@ -104,7 +108,7 @@ pub(super) async fn setup(profile: &Profile, setup: Setup) -> Result<Value> {
         }
     };
     cfg.max_output = match limit {
-        None if provider != Provider::Chat => Some(
+        None if provider.messages() => Some(
             ask("Maximum output tokens supported by the model")?
                 .parse()
                 .map_err(|_| CONFIG)?,

@@ -1,11 +1,17 @@
 //! Own a sandbox process group until it has exited. Dropping a pending
 //! async tool (including Ctrl+C) reaps it before releasing the project lock.
 use crate::error::Result;
+#[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
-    process::{Child, ExitStatus},
+    process::{Command, ExitStatus},
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::{os::unix::process::CommandExt, process::Child};
+#[cfg(windows)]
+type Child = Box<dyn process_wrap::std::ChildWrapper>;
 
 const TICK: Duration = Duration::from_millis(20);
 pub(super) struct Process {
@@ -22,17 +28,39 @@ pub(super) struct Exit {
     pub over_quota: bool,
 }
 impl Process {
-    pub fn new(child: Child, _unit: String, timeout: Duration) -> Self {
-        Self {
+    pub fn spawn(command: Command, _unit: String, timeout: Duration) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        let child = {
+            let mut command = command;
+            command.process_group(0).spawn()?
+        };
+        #[cfg(windows)]
+        let child = {
+            use process_wrap::std::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+            // Assign before resuming the primary thread so children can never
+            // outlive their tool invocation on cancellation or process exit.
+            let mut wrapped = CommandWrap::from(command);
+            wrapped
+                .wrap(CreationFlags(crate::runtime::NO_WINDOW))
+                .wrap(JobObject)
+                .wrap(KillOnDrop);
+            wrapped.spawn()?
+        };
+        Ok(Self {
             child,
             #[cfg(target_os = "linux")]
             unit: _unit,
             started: Instant::now(),
             timeout,
             closed: false,
-        }
+        })
     }
     fn close(&mut self, status: Option<ExitStatus>) -> std::io::Result<ExitStatus> {
+        #[cfg(windows)]
+        if status.is_none() {
+            let _ = self.child.start_kill();
+        }
+        #[cfg(unix)]
         let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
         let status = if let Some(exit) = status {
             exit

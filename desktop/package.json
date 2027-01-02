@@ -1,0 +1,37 @@
+{
+  "name": "kea-desktop",
+  "productName": "Kea",
+  "description": "Local-first Rust agent with an evolving harness",
+  "version": "0.5.0",
+  "author": "Mushan Tech",
+  "homepage": "https://github.com/mushantech/Kea",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.mjs",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node scripts/build.mjs start",
+    "dist": "node scripts/build.mjs dist",
+    "test": "node quality/prepare.mjs && node --test",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "smol-toml": "1.9.1"
+  },
+  "devDependencies": {
+    "7zip-bin": "5.2.0",
+    "@electron-internal/extract-zip": "1.0.11",
+    "@electron/asar": "3.4.1",
+    "@resvg/resvg-js": "2.6.2",
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.1"
+  },
+  "overrides": {
+    "minimatch@>=7 <11.0.8": "11.0.33",
+    "semver@>=7 <7.8.6": "7.8.6",
+    "tar@<=8.2.0": "8.2.4"
+  }
+}

@@ -267,6 +267,12 @@ mod tests {
     #[test]
     fn genuine_shell_edit_changes_the_next_provider_payload_without_touching_files() {
         let ws = Workspace::new(None).unwrap();
+        #[cfg(windows)]
+        let ws = {
+            let mut ws = ws;
+            ws.full_access = true;
+            ws
+        };
         ws.seed("keep.txt", "survives").unwrap();
         let mut c = sample();
         let original = c.encode(json!({})).unwrap();
@@ -389,7 +395,10 @@ printf '%s\n' '{"items":[{"text":"keep this insight"}]}' > "$KEA_CONTEXT"
         let view = c.publish(&ws).unwrap();
         ws.seed("keep.json", "[]").unwrap();
         fs::remove_file(ws.context.join(FILE)).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(ws.work.join("keep.json"), ws.context.join(FILE)).unwrap();
+        #[cfg(windows)]
+        fs::hard_link(ws.work.join("keep.json"), ws.context.join(FILE)).unwrap();
         assert_eq!(c.accept(&ws, Ok(view), 2).unwrap()["status"], "rejected");
         c.publish(&ws).unwrap();
         assert_eq!(ws.read("keep.json", 16).unwrap(), "[]");

@@ -59,14 +59,70 @@ function flush() {
   animation = 0
   segment = null
 }
+let retry
+const retryButton = $('retry-now')
 function phase(text) {
+  retry = null
+  retryButton.hidden = true
   $('phase').textContent = text
+}
+function retryStatus() {
+  if (!retry) return
+  const seconds = Math.max(0, Math.ceil((retry.retryAt - Date.now()) / 1000))
+  $('phase').textContent =
+    ({ network: 'Disconnected', rate: 'Rate limited', service: 'Service busy' }[retry.reason] ||
+      'Waiting') +
+    ' · ' +
+    (seconds ? 'Retry in ' + seconds + 's' : 'Reconnecting') +
+    ' (' +
+    retry.attempt +
+    '/' +
+    retry.limit +
+    ')'
+  retryButton.hidden = !retry.ticket
+  retryButton.disabled = !connected || !active || retry.clicked
+}
+retryButton.onclick = async () => {
+  if (!retry?.ticket || !active || retry.clicked) return
+  const attempt = retry
+  attempt.clicked = true
+  retryStatus()
+  try {
+    await kea.retry(active, attempt.ticket)
+  } catch {
+    if (retry === attempt) {
+      attempt.clicked = false
+      retryStatus()
+    }
+  }
+}
+function interruptedStream(event) {
+  if (event.partial) {
+    const partial = current.querySelectorAll('[data-stream="' + event.turn + '"]')
+    if (partial.length) {
+      const details = element('details', null, 'interrupted-stream')
+      details.append(element('summary', 'Connection lost · partial reply'))
+      for (const item of partial) {
+        delete item.dataset.stream
+        details.append(item)
+      }
+      current.append(details)
+    }
+  }
+  retry = event
+  retryStatus()
 }
 function begin(entry, live) {
   flush()
   document.body.classList.remove('empty')
+  phase('Connecting')
+  current?.querySelector('.resume-work')?.remove()
   current = element('article')
+  current.dataset.id = entry.id
+  if (entry.work === 'persistent' && !entry.replaces) current.dataset.work = 'persistent'
   const byline = element('div', 'Kea', 'byline')
+  if (entry.work === 'persistent')
+    byline.append(element('small', entry.resumes ? 'Persistent · resumed' : 'Persistent'))
   const rate = element('small', '', 'rate')
   byline.append(rate)
   startMetrics(rate, entry, live || entry.status === 'running')
@@ -94,10 +150,14 @@ function append(event) {
     const node = element('div', '', summary ? null : 'reply')
     if (summary) {
       const block = element('details', null, 'thinking')
+      block.dataset.stream = event.turn
       block.open = true
       block.append(element('summary', 'Thinking'), node)
       current.append(block)
-    } else current.append(node)
+    } else {
+      node.dataset.stream = event.turn
+      current.append(node)
+    }
     segment = { kind: event.kind, node, text: '' }
   }
   segment.text += event.text
@@ -168,6 +228,7 @@ function result(event) {
   phase('Reading results')
 }
 function finish(event, replay) {
+  phase('')
   for (const { state, widget } of tools.values()) {
     state.textContent = '–'
     widget.dataset.ok = 'missing'
@@ -177,12 +238,31 @@ function finish(event, replay) {
   tools.clear()
   if (event.kind === 'error') {
     current.append(element('div', event.message, 'error'))
-    if (!replay && !input.value && !redirecting) {
+    if (!replay && !input.value && !redirecting && !current.dataset.work) {
       input.value = current.querySelector('.user').textContent
       kea.draft(input.value)
     }
   }
   if (event.kind === 'completed') turns.finish(current)
+  if (
+    current.dataset.work &&
+    (event.kind === 'error' || ['blocked', 'unverified'].includes(event.outcome))
+  ) {
+    const from = current.dataset.id
+    const resume = element('button', 'Resume work', 'resume-work')
+    resume.type = 'button'
+    resume.onclick = async () => {
+      if (active || pending || !connected) return
+      resume.disabled = true
+      try {
+        await kea.sessions.resume(from)
+      } catch (error) {
+        resume.disabled = false
+        voiceStatus.textContent = error.message
+      }
+    }
+    current.append(resume)
+  }
   if (event.tokens)
     current
       .querySelector('.byline')
@@ -220,6 +300,34 @@ function eventBody(e, replay = false) {
     case 'result':
       result(e)
       break
+    case 'review':
+      phase(e.purpose === 'permission' ? 'Reviewing ' + e.name : 'Checking the goal')
+      break
+    case 'retry':
+      interruptedStream(e)
+      break
+    case 'retrying':
+      phase('Reconnecting to model')
+      break
+    case 'approval':
+    case 'checkpoint': {
+      const title =
+        e.kind === 'approval'
+          ? (e.allowed ? 'Approved' : 'Denied') + ' · ' + e.name
+          : {
+              complete: 'Goal checked',
+              continue: 'Continuing',
+              blocked: 'Blocked',
+              unverified: 'Unverified',
+            }[e.decision] || 'Progress'
+      const note = element('div', null, 'work-note')
+      if (e.allowed === false || ['blocked', 'unverified'].includes(e.decision))
+        note.classList.add('warning')
+      note.append(element('strong', title), element('span', e.reason))
+      current.append(note)
+      phase(title)
+      break
+    }
     case 'inference':
       phase('Running kea-model')
       break
@@ -261,6 +369,14 @@ function snapshot(e) {
   for (const item of e.history) {
     begin(item, false)
     const events = item.events || []
+    if (!events.length && item.progress?.length) {
+      const saved = element('details', null, 'note')
+      saved.append(
+        element('summary', 'Last saved progress'),
+        element('pre', JSON.stringify(item.progress, null, 2)),
+      )
+      current.append(saved)
+    }
     for (const event of events) eventBody(event, true)
     if (item.answer && !events.some((event) => event.kind === 'text'))
       eventBody({ kind: 'text', text: item.answer }, true)
@@ -281,6 +397,7 @@ function snapshot(e) {
   }
   showContext()
   input.disabled = false
+  retryStatus()
   controls()
   if (!document.querySelector('dialog[open]') && !matchMedia('(pointer:coarse)').matches)
     input.focus({ preventScroll: true })
@@ -306,6 +423,7 @@ kea.subscribe((e) => {
       return
     case 'disconnected':
       connected = false
+      phase('Reconnecting to Kea…')
       controls()
       return
     case 'rejected':
@@ -372,6 +490,7 @@ addEventListener('resize', () => {
   schedule()
 })
 setInterval(() => {
+  retryStatus()
   if (started) $('clock').textContent = Math.floor((Date.now() - started) / 1000) + 's'
 }, 1000)
 

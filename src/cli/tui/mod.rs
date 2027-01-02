@@ -13,7 +13,7 @@ use super::{
 use clap::ValueEnum;
 use editor::Editor;
 use kea::{
-    agent::Effort,
+    agent::{Effort, Work},
     config::Model,
     error::{BUSY, Result, STORAGE},
 };
@@ -42,6 +42,8 @@ pub(super) fn supported() -> bool {
 const COMMANDS: &[(&str, &str)] = &[
     ("/permissions", "Choose file, network and desktop access"),
     ("/model", "Switch models from your provider"),
+    ("/work", "Choose Standard or Persistent work"),
+    ("/resume", "Resume interrupted persistent work"),
     ("/effort", "Set reasoning effort"),
     ("/web", "Open this chat in your browser"),
     ("/tools", "Expand or collapse tool results"),
@@ -56,6 +58,7 @@ struct App {
     model: String,
     effort: Effort,
     access: Access,
+    work: Work,
     active: Option<(String, Instant)>,
     chat: Transcript,
     input: Editor,
@@ -80,6 +83,7 @@ impl App {
                 self.workspace = printable(e["workspace"].as_str().unwrap_or("Private workspace"));
                 self.model = printable(e["model"].as_str().unwrap_or_default());
                 self.effort = serde_json::from_value(e["effort"].clone()).unwrap_or_default();
+                self.work = serde_json::from_value(e["work"].clone()).unwrap_or_default();
                 self.access = serde_json::from_value(e["access"].clone()).unwrap_or_default();
                 if e["kind"] == "snapshot" {
                     self.chat.load(&e["history"], &e["active"]);
@@ -146,6 +150,27 @@ impl App {
                     .position(|a| *a == self.access)
                     .unwrap_or(0),
             ),
+            "/work" => Menu::new(
+                Kind::Work,
+                "Work mode",
+                vec![
+                    ("Standard".into(), "Respond when the agent finishes.".into()),
+                    (
+                        "Persistent".into(),
+                        "Verify the goal and continue. Extra model calls use credits.".into(),
+                    ),
+                ],
+                usize::from(self.work == Work::Persistent),
+            ),
+            "/resume" => {
+                let data = room.read(false)?;
+                let from = data["history"]
+                    .as_array()
+                    .and_then(|h| h.last())
+                    .and_then(|e| e["id"].as_str())
+                    .ok_or(kea::error::INVALID)?;
+                return room.resume(live::id()?, from.to_owned(), self.access);
+            }
             "/effort" => Menu::new(
                 Kind::Effort,
                 "Reasoning effort",
@@ -252,6 +277,11 @@ impl App {
             Kind::Help => Ok(()),
             Kind::Model => room.select(&self.models[i]),
             Kind::Access => room.configure(Some(Access::ALL[i]), None),
+            Kind::Work => room.set_work(if i == 0 {
+                Work::Standard
+            } else {
+                Work::Persistent
+            }),
             Kind::Effort => room.configure(None, Some(Effort::value_variants()[i])),
         }
     }

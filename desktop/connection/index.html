@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+    />
+    <title>Kea Settings</title>
+    <link rel="stylesheet" href="settings.css" />
+    <script defer src="settings.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="channels" viewBox="0 0 24 24">
+        <path d="m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5" />
+      </symbol>
+      <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5" /></symbol>
+      <symbol id="sprout" viewBox="0 0 24 24">
+        <path
+          d="M12 21v-6C12 7 17 4 22 4c0 6-3 10-10 10ZM12 16C5 16 2 13 2 7c6 0 10 3 10 9M5 21h14"
+        />
+      </symbol>
+      <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6" /></symbol>
+      <symbol id="lock" viewBox="0 0 24 24">
+        <rect x="5" y="10" width="14" height="11" rx="3" />
+        <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" />
+      </symbol>
+      <symbol id="reload" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6" /></symbol>
+      <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="key" viewBox="0 0 24 24">
+        <path d="M13 13a5.5 5.5 0 1 0-2-2l-8 8v2h4v-3h3v-2Z" />
+        <path d="M16 7h.01" />
+      </symbol>
+      <symbol id="settings" viewBox="0 0 24 24">
+        <path d="M4 7h3m4 0h9M4 17h10m4 0h2" />
+        <circle cx="9" cy="7" r="2" />
+        <circle cx="16" cy="17" r="2" />
+      </symbol>
+      <symbol id="cloud" viewBox="0 0 24 24">
+        <path d="M7 19a5 5 0 0 1-1-10 6.5 6.5 0 0 1 12.7 1.3A4.4 4.4 0 0 1 18 19Z" />
+      </symbol>
+    </svg>
+    <aside>
+      <div class="brand">
+        <img src="../build/generated/kea.svg" width="40" height="38" alt="" /><strong>Kea</strong>
+      </div>
+      <div class="section-title">Settings</div>
+      <nav aria-label="Settings">
+        <button data-tab="connections" aria-current="page">
+          <svg><use href="#channels" /></svg>Channels
+        </button>
+        <button data-tab="checks">
+          <svg><use href="#pulse" /></svg>Model checks
+        </button>
+        <button data-tab="learning">
+          <svg><use href="#sprout" /></svg>Learning
+        </button>
+      </nav>
+      <div class="side-foot">
+        <svg><use href="#lock" /></svg><span>Local profile</span><small id="version"></small>
+      </div>
+    </aside>
+    <div class="body">
+      <main>
+        <div class="content">
+          <div id="alert" role="alert" hidden></div>
+          <section id="connections">
+            <header>
+              <h1 id="heading">Connect your models</h1>
+              <p id="subheading">Choose the providers Kea can use on this device.</p>
+            </header>
+            <div id="saved" hidden>
+              <div class="row section">
+                <h2>Your channels</h2>
+                <span id="saved-count"></span>
+              </div>
+              <div id="channel-list" class="list"></div>
+            </div>
+            <div class="row section">
+              <div class="row gap">
+                <h2>CC Switch</h2>
+                <span id="cc-count" class="chip"></span>
+              </div>
+              <button class="quiet" id="scan" title="Scan this device again">
+                <svg><use href="#reload" /></svg>Rescan
+              </button>
+            </div>
+            <div id="discovery">
+              <div class="list" id="cc-list" role="group" aria-label="CC Switch channels"></div>
+              <p id="cc-info"></p>
+              <div class="row" id="import-bar" hidden>
+                <span id="selection"></span><button id="import">Import selected</button>
+              </div>
+            </div>
+            <div class="row section"><h2>Add a channel</h2></div>
+            <div class="actions">
+              <button id="chatgpt">
+                <svg><use href="#cloud" /></svg>Sign in with ChatGPT
+              </button>
+              <button id="claude">
+                <svg class="claude-mark" viewBox="0 0 24 24">
+                  <path
+                    d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M4.9 19.1 19.1 4.9M8.2 2.8l7.6 18.4M2.8 15.8l18.4-7.6M2.8 8.2l18.4 7.6M8.2 21.2l7.6-18.4"
+                  /></svg
+                >Sign in with Claude
+              </button>
+              <button id="add-api">
+                <svg><use href="#plus" /></svg>Custom API
+              </button>
+            </div>
+            <p class="note">
+              ChatGPT uses shared plan tokens. Claude signs in to Claude Platform and uses API
+              credits. Both open your browser.
+              <button class="quiet inline" id="chatgpt-usage">Manage ChatGPT usage</button>
+            </p>
+          </section>
+          <section id="checks" hidden>
+            <header>
+              <h1>Model checks</h1>
+              <p>
+                Test the selected channel with isolated prompts. No files, chat history or tools are
+                included.
+              </p>
+            </header>
+            <div id="no-model" hidden>
+              <p>Connect a channel and select a model to run a check.</p>
+              <button id="add-from-check">Choose a channel</button>
+            </div>
+            <div id="check-options">
+              <div class="split">
+                <label>Channel and model<select id="check-channel"></select></label>
+                <label
+                  >Reasoning effort<select id="check-effort">
+                    <option value="auto">Auto</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">Extra high</option>
+                    <option value="max">Max</option>
+                  </select></label
+                >
+              </div>
+              <label
+                >Comparison seed
+                <input
+                  id="seed"
+                  placeholder="Random for each run"
+                  maxlength="64"
+                  autocomplete="off"
+              /></label>
+              <p class="note">
+                Use the same seed, model and effort to compare channels. Checks only run when you
+                click below and may use provider credits.
+              </p>
+              <div id="check-list">
+                <article class="test">
+                  <h2>ModelTrace</h2>
+                  <p>
+                    Compare response patterns to a reference library. Unknown models and language
+                    differences can affect attribution. This cannot prove identity.
+                  </p>
+                  <button id="fingerprint">Check fingerprint · 3 calls</button>
+                </article>
+                <article class="test">
+                  <h2>Reasoning</h2>
+                  <p>
+                    Six generated problems with verified answers. This small sample covers logic,
+                    counting and planning. A passing score starts at 5 of 6.
+                  </p>
+                  <button id="reasoning">Test reasoning · 6 calls</button>
+                </article>
+              </div>
+              <div class="row section"><h2>Recent results</h2></div>
+              <div id="reports"></div>
+            </div>
+          </section>
+          <section id="learning" hidden>
+            <header>
+              <h1>Learning</h1>
+              <p>
+                Choose when Kea may activate an improved Rust harness. Each candidate still has to
+                demonstrate a repeatable improvement in the local trial.
+              </p>
+            </header>
+            <h2>Activation rule</h2>
+            <div class="list" id="rules">
+              <label
+                ><input type="radio" name="guard" value="failures" /><span
+                  ><strong>Pause on a warning</strong
+                  ><small
+                    >Pause activation after a low reasoning score or a clear fingerprint mismatch.
+                    Untested models can still learn.</small
+                  ></span
+                ></label
+              >
+              <label
+                ><input type="radio" name="guard" value="tested" /><span
+                  ><strong>Require a reasoning pass</strong
+                  ><small
+                    >Require at least 5 of 6 correct with the same channel, model and effort. A
+                    fingerprint mismatch also pauses activation.</small
+                  ></span
+                ></label
+              >
+              <label
+                ><input type="radio" name="guard" value="off" /><span
+                  ><strong>Use the local trial alone</strong
+                  ><small
+                    >Keep model checks for reference. The trial determines whether Kea can adopt the
+                    change.</small
+                  ></span
+                ></label
+              >
+            </div>
+            <p class="note">
+              This rule applies to new requests in the desktop app. It does not block chat, testing
+              a candidate or restoring an earlier revision.
+            </p>
+            <button id="go-checks">
+              View model checks <svg><use href="#arrow" /></svg>
+            </button>
+          </section>
+        </div>
+      </main>
+      <footer>
+        <div class="current">
+          <strong id="current-name">No channel selected</strong
+          ><small id="current-model">Connect at least one channel to start.</small>
+        </div>
+        <button id="start-chat" class="primary" disabled>
+          <span>Start chatting</span><svg><use href="#arrow" /></svg>
+        </button>
+      </footer>
+    </div>
+
+    <dialog id="api" aria-labelledby="api-title">
+      <form id="api-form" autocomplete="off">
+        <div class="row">
+          <h2 id="api-title">Custom API</h2>
+          <button class="icon quiet" type="button" data-close aria-label="Close">
+            <svg><use href="#cross" /></svg>
+          </button>
+        </div>
+        <p>Use an OpenAI or Anthropic compatible service. HTTP is allowed on localhost.</p>
+        <label
+          >Channel name<input required maxlength="96" id="api-label" placeholder="My local model"
+        /></label>
+        <label
+          >Protocol<select id="api-protocol">
+            <option value="chat">Chat Completions</option>
+            <option value="responses">Responses</option>
+            <option value="messages">Messages · API key</option>
+            <option value="messages-bearer">Messages · Bearer token</option>
+          </select></label
+        >
+        <label
+          >Base URL<input
+            required
+            id="api-base"
+            type="url"
+            placeholder="https://api.example.com/v1"
+            spellcheck="false"
+        /></label>
+        <label
+          >API key<input
+            type="password"
+            id="api-key"
+            autocomplete="new-password"
+            placeholder="Optional on localhost"
+        /></label>
+        <p class="note">Kea requests /models first. You can enter a model ID if discovery fails.</p>
+        <p class="error" role="alert" hidden></p>
+        <div class="row end">
+          <button type="button" data-close>Cancel</button
+          ><button class="primary" id="api-connect">Connect</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="configure" aria-labelledby="config-title">
+      <form id="configure-form">
+        <div class="row">
+          <h2 id="config-title">Channel settings</h2>
+          <button class="icon quiet" type="button" data-close aria-label="Close">
+            <svg><use href="#cross" /></svg>
+          </button>
+        </div>
+        <p id="channel-type"></p>
+        <label>Name<input id="channel-name" maxlength="96" required /></label>
+        <label id="pick-model">Model<select id="model"></select></label>
+        <label id="manual"
+          >Model ID<input id="model-id" maxlength="256" spellcheck="false"
+        /></label>
+        <p class="note" id="model-note"></p>
+        <div class="row">
+          <button type="button" id="list-models" class="quiet">
+            <svg><use href="#reload" /></svg>Refresh models</button
+          ><button type="button" id="update-auth" class="quiet">Edit API</button>
+        </div>
+        <div class="split equal">
+          <label
+            >Max output tokens<input
+              type="number"
+              min="1"
+              max="4294967295"
+              id="max-output"
+              placeholder="Provider default"
+          /></label>
+          <label
+            >Context window<input
+              type="number"
+              min="1"
+              max="4294967295"
+              id="context-window"
+              placeholder="Auto"
+          /></label>
+        </div>
+        <p id="limit-note" class="note"></p>
+        <p class="error" role="alert" hidden></p>
+        <div class="row end">
+          <button type="button" class="danger quiet" id="remove">Remove</button
+          ><button type="button" data-close>Cancel</button
+          ><button class="primary" id="save-channel">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="removal" aria-labelledby="removal-title">
+      <div class="modal">
+        <h2 id="removal-title">Remove channel?</h2>
+        <p id="remove-text"></p>
+        <p class="error" role="alert" hidden></p>
+        <div class="row end">
+          <button type="button" data-close>Cancel</button
+          ><button class="danger" id="remove-now">Remove channel</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="activity" aria-labelledby="activity-title">
+      <div class="modal">
+        <h2 id="activity-title">Connecting</h2>
+        <p id="operation"></p>
+        <progress id="progress"></progress>
+        <div class="row end"><button id="cancel-task">Cancel</button></div>
+      </div>
+    </dialog>
+  </body>
+</html>
