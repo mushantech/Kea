@@ -1,7 +1,7 @@
 // This host owns the location, the selected chat and draft storage. The
 // editable page owns how this information looks and which controls to show.
 'use strict'
-function createNavigation({ api, select, notify, post, draftOf }) {
+function createNavigation({ api, select, notify, post, draftOf, state }) {
   let selected = '',
     initial = '',
     previous,
@@ -11,12 +11,6 @@ function createNavigation({ api, select, notify, post, draftOf }) {
     updating = false
   const prefs = { theme: 'system', sidebar: 'open' }
   const allowed = { theme: ['system', 'dark', 'light'], sidebar: ['open', 'closed'] }
-  for (const [key, options] of Object.entries(allowed)) {
-    try {
-      const value = localStorage.getItem('kea:' + key) ?? localStorage.getItem('kea.' + key)
-      if (options.includes(value)) prefs[key] = value
-    } catch {}
-  }
   const available = (id) => chats.find((c) => c.id === id && !c.archived)
   function render() {
     if (!selected) return
@@ -33,14 +27,13 @@ function createNavigation({ api, select, notify, post, draftOf }) {
   function preference(key, value) {
     if (!Object.hasOwn(allowed, key) || !allowed[key].includes(value)) return
     prefs[key] = value
-    try {
-      localStorage.setItem('kea:' + key, value)
-    } catch {}
+    state.write(key, value)
     render()
   }
   function show(id, replace = false, carry = false) {
     if (!available(id) || selected === id) return
     selected = id
+    state.write('last', id)
     if (location.hash !== '#' + id)
       history[replace ? 'replaceState' : 'pushState'](null, '', '#' + id)
     document.getElementById('recovery').querySelector('a').href = '/?builtin#' + id
@@ -97,9 +90,12 @@ function createNavigation({ api, select, notify, post, draftOf }) {
         .catch((e) => notify(e.message))
   }
   async function fromHash() {
-    const choice = [location.hash.slice(1), initial, chats.find((c) => !c.archived)?.id].find(
-      available,
-    )
+    const choice = [
+      location.hash.slice(1),
+      state.read('last'),
+      initial,
+      chats.find((c) => !c.archived)?.id,
+    ].find(available)
     if (choice) show(choice, true)
     else await create()
   }
@@ -109,6 +105,11 @@ function createNavigation({ api, select, notify, post, draftOf }) {
   })
   return {
     async init() {
+      await state.restore()
+      for (const [key, options] of Object.entries(allowed)) {
+        const value = state.read(key)
+        if (options.includes(value)) prefs[key] = value
+      }
       await refresh()
       await fromHash()
     },

@@ -63,7 +63,10 @@ fn previous(name: &str) -> &'static [&'static str] {
             "22cc4b4507bef1f199e4b60361a53a060733508bc2f155aeecc70769a169e5de",
             "ff1ba7f62a3cebad59eb6b96e27fe2e3d4e213696c5548f319fd33853a475524",
         ],
-        "workflow.js" => &["3607695ea321d9cb3a5b4ca2c1f428a1b29705879de10556f73b992725e79b4a"],
+        "workflow.js" => &[
+            "fdf6f604a33312fd355906ae031993cdfc74d218cde31cac6e5912eec979f18a",
+            "3607695ea321d9cb3a5b4ca2c1f428a1b29705879de10556f73b992725e79b4a",
+        ],
         "workspace.css" => &[
             "50efc098b9a3c9eec784f379108182e748dc71b03d32583170291f6b453a0df7",
             "803b16985a05a088ec408f9632d907d53adbe30e78282744bbe796a5284cf9ff",

@@ -225,6 +225,45 @@ async function launch(exe) {
     }
     return {
       page,
+      crashService() {
+        // The test owns this freshly spawned app and its child. Never search
+        // by process name alone or issue a system-wide termination.
+        const root = process.argv.includes('--dev')
+          ? join(cache, 'runtime', target)
+          : windows
+            ? join(dirname(exe), 'resources')
+            : join(dirname(exe), '../Resources')
+        const expected = join(root, 'bin', windows ? 'kea.exe' : 'kea')
+        let rows
+        if (windows) {
+          const script =
+            'Get-CimInstance Win32_Process -Filter "ParentProcessId = ' +
+            child.pid +
+            '" | Where-Object { $_.Name -ieq "kea.exe" } | ForEach-Object { [string]$_.ProcessId+" "+$_.ExecutablePath }'
+          rows = run('powershell.exe', ['-NonInteractive', '-NoProfile', '-Command', script])
+        } else
+          rows = run('/bin/ps', ['-Ao', 'pid=,ppid=,comm='])
+            .split('\n')
+            .map((s) => s.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/))
+            .filter((row) => row && +row[2] === child.pid && row[3].endsWith('/bin/kea'))
+            .map((row) => row[1] + ' ' + row[3])
+            .join('\n')
+        const matches = rows
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => line.match(/^(\d+)\s+(.+)$/))
+          .filter(Boolean)
+        assert.equal(matches.length, 1, 'Expected one Kea worker in the test app.')
+        const [, pid, file] = matches[0]
+        const normalized = (name) =>
+          windows ? name.toLowerCase() : name.replace(/^\/var\//, '/private/var/')
+        assert(
+          normalized(file) === normalized(expected),
+          'Worker is outside this disposable installation.',
+        )
+        assert(child.exitCode === null)
+        process.kill(Number(pid), 'SIGKILL')
+      },
       async close() {
         try {
           await Promise.allSettled(context.pages().map((p) => p.close()))

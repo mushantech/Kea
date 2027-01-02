@@ -23,12 +23,15 @@ fn installed(name: &str) -> Option<PathBuf> {
         .canonicalize()
         .ok()
 }
+pub(crate) fn bundled_rust() -> Option<PathBuf> {
+    setting("RUST_RUNTIME")
+        .map(PathBuf::from)
+        .or_else(|| bundled("rust"))
+        .filter(|dir| dir.is_absolute())
+}
 pub(crate) fn rust() -> Option<PathBuf> {
     static SYSROOT: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-        if let Some(dir) = setting("RUST_RUNTIME") {
-            return Some(dir.into());
-        }
-        if let Some(root) = bundled("rust") {
+        if let Some(root) = bundled_rust() {
             return Some(root);
         }
         // Keep the rustup proxy name when resolving the active toolchain.

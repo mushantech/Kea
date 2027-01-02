@@ -72,6 +72,7 @@ async function pick(page, frame, option, value) {
 }
 async function ui({ start, user, api, key, calls, discovery }) {
   let app = await start()
+  let selected
   try {
     const page = await app.page(settings)
     await page.locator('#cc-list').getByText('Test connection', { exact: true }).waitFor()
@@ -130,6 +131,24 @@ async function ui({ start, user, api, key, calls, discovery }) {
     assert.equal(calls(), 10)
     await capture(view, 'desktop-persistent')
     console.log('Local Bash, Git, desktop status, per-tool approvals and Persistent checks OK.')
+    await frame.locator('#input').fill('A draft to recover')
+    await view.waitForFunction(
+      async () =>
+        (await window.keaDesktop.readWorkspace()).values['composer:default']?.text ===
+        'A draft to recover',
+    )
+    const reconnected = view.waitForEvent('framenavigated', {
+      predicate: (f) => f === view.mainFrame() && /^http:/.test(f.url()),
+    })
+    app.crashService()
+    await reconnected
+    await frame.getByText('Welcome back.', { exact: true }).waitFor()
+    await frame.locator('#access[data-mode="sandbox"]').waitFor()
+    assert.equal(await frame.locator('#input').inputValue(), 'A draft to recover')
+    assert.equal(calls(), 10)
+    console.log(
+      'Recovered from an unexpected service exit without restoring privileges or running tools.',
+    )
     await frame.locator('#settings').click()
     const next = await app.page(settings)
     await next.locator('#cc-list input').check()
@@ -152,6 +171,19 @@ async function ui({ start, user, api, key, calls, discovery }) {
     )
     await next.locator('[data-tab="learning"]').click()
     await capture(next, 'desktop-learning')
+    await next.close()
+    await frame.locator('#new').click()
+    await frame.locator('.chat:not([data-id="default"]).selected').waitFor()
+    const other = view.frameLocator('iframe')
+    await other.locator('#input:enabled').fill('Another unsent draft')
+    selected = new URL(view.url()).hash.slice(1)
+    assert.match(selected, /^chat-[a-f0-9]{32}$/)
+    await view.waitForFunction(
+      async (id) =>
+        (await window.keaDesktop.readWorkspace()).values['composer:' + id]?.text ===
+        'Another unsent draft',
+      selected,
+    )
     console.log('Custom API, /models, private store, chat, interrupted streaming, Settings OK.')
   } finally {
     await app.close()
@@ -159,7 +191,13 @@ async function ui({ start, user, api, key, calls, discovery }) {
   app = await start()
   try {
     const view = await app.page(chat)
-    await view.frameLocator('iframe').getByText('Welcome back.', { exact: true }).waitFor()
+    const frame = view.frameLocator('iframe')
+    await frame.locator('#input:enabled').waitFor()
+    assert.equal(new URL(view.url()).hash.slice(1), selected)
+    assert.equal(await frame.locator('#input').inputValue(), 'Another unsent draft')
+    await frame.locator('.chat[data-id="default"] .chat-link').click()
+    await frame.getByText('Welcome back.', { exact: true }).waitFor()
+    assert.equal(await frame.locator('#input').inputValue(), 'A draft to recover')
     assert.equal(calls(), 19)
     await view.frameLocator('iframe').locator('#access[data-mode="sandbox"]').waitFor()
     console.log('Relaunch preserved the conversation without replay.')

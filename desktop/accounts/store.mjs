@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { canEncrypt, replaceEncrypted } from '../main/private-file.mjs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ChannelError, requireValue } from './channel.mjs'
 
@@ -9,8 +10,7 @@ export function localStore(root, storage) {
   const file = join(root, 'channels.v1')
   async function secure() {
     requireValue(
-      (await storage.isAsyncEncryptionAvailable()) &&
-        storage.getSelectedStorageBackend?.() !== 'basic_text',
+      await canEncrypt(storage),
       'Unlock the system credential store and reopen Kea. No API key was saved.',
     )
   }
@@ -44,24 +44,12 @@ export function localStore(root, storage) {
     },
     async save(state) {
       await secure()
-      const encrypted = await storage.encryptStringAsync(JSON.stringify(state))
-      const temp = file + '.' + randomUUID()
-      await mkdir(root, { recursive: true, mode: 0o700 })
       try {
-        const handle = await open(temp, 'wx', 0o600)
-        try {
-          await handle.writeFile(encrypted)
-          await handle.sync()
-        } finally {
-          await handle.close()
-        }
-        await rename(temp, file)
+        await replaceEncrypted(file, storage, state)
       } catch {
         throw new ChannelError(
           'Could not save channels. Check disk space and application data permissions.',
         )
-      } finally {
-        await rm(temp, { force: true }).catch(() => {})
       }
     },
   }

@@ -66,7 +66,7 @@ export function localService(resources, onCrash, launch = spawn) {
         )
       } else {
         session.pending.reject(new Error(unavailable))
-        void stopServer()
+        void stopServer(true)
       }
     })
     session.done = new Promise((resolve) =>
@@ -99,7 +99,7 @@ export function localService(resources, onCrash, launch = spawn) {
       session.pending = request
       const timer = setTimeout(() => {
         request.reject(new Error(unavailable))
-        if (active === session) void stopServer()
+        if (active === session) void stopServer(true)
       }, 30000)
       try {
         session.child.stdin.write(line)
@@ -124,7 +124,7 @@ export function localService(resources, onCrash, launch = spawn) {
     }
   }
 
-  async function stopServer() {
+  async function stopServer(interrupted = false) {
     const session = active
     if (!session) return
     active = undefined
@@ -133,6 +133,7 @@ export function localService(resources, onCrash, launch = spawn) {
     const force = setTimeout(() => session.child.kill('SIGKILL'), 5000)
     await session.done
     clearTimeout(force)
+    if (interrupted && session.root && !active) onCrash()
   }
 
   return {

@@ -103,6 +103,7 @@ export async function startAccounts(host) {
   const paths = { home: host.home ?? homedir(), appData: app.getPath('appData') }
   const probe = host.probe ?? runProbe
   const readCC = () => discoverCC(paths)
+  const idle = new Set()
   let detected = readCC()
   let state,
     locked,
@@ -235,14 +236,33 @@ export async function startAccounts(host) {
     )
     refreshTimer.unref?.()
   }
-  async function openChat(signal) {
+  async function openChat(signal, recovering = false) {
     const selected = await renew(channel(state.active), signal)
     const outgoing = payload(selected, state.protection)
     if (!url) url = await startServer(outgoing)
-    await showChat(url)
+    await showChat(url, recovering)
     if (!state.launched) await commit({ ...state, launched: true })
     schedule()
-    closeSettings()
+    if (!recovering) closeSettings()
+  }
+  // A lost service invalidates the old port immediately. Let any in-flight
+  // credential transaction commit or roll back before starting a replacement.
+  function disconnected(message) {
+    clearTimeout(refreshTimer)
+    url = undefined
+    if (message) info(message)
+    notify({ kind: 'changed' })
+  }
+  async function reconnect() {
+    while (operation && !closing) await new Promise((resolve) => idle.add(resolve))
+    if (closing || locked || !state.active || url) return
+    operation = { method: 'recover', controller: new AbortController() }
+    try {
+      await openChat(operation.controller.signal, true)
+      notify({ kind: 'changed' })
+    } finally {
+      finish()
+    }
   }
   async function readyApp() {
     if (!locked && state.active && state.launched) {
@@ -483,6 +503,8 @@ export async function startAccounts(host) {
     const next = pending
     pending = null
     if (next) void selected(next)
+    for (const wake of idle) wake()
+    idle.clear()
   }
   async function invoke(method, params = {}) {
     if (method === 'state') return snapshot()
@@ -510,6 +532,8 @@ export async function startAccounts(host) {
   onModelChange(selected)
   return {
     ready: readyApp,
+    disconnected,
+    reconnect,
     invoke,
     close() {
       closing = true

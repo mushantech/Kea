@@ -10,9 +10,11 @@ import {
   shell,
 } from 'electron'
 import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { readFile } from 'node:fs/promises'
 import { startAccounts } from './accounts/index.mjs'
 import { chatPage, fromTop, webLink } from './main/policy.mjs'
+import { openWorkspace } from './main/workspace.mjs'
 import { localService } from './main/service.mjs'
 
 const folder = import.meta.dirname
@@ -54,15 +56,52 @@ const preferences = {
   allowRunningInsecureContent: false,
   navigateOnDragDrop: false,
 }
-let settings, chat, accounts, closing
+let settings,
+  chat,
+  accounts,
+  closing,
+  workspace,
+  recovered = false
+let recovering = false
+const failures = []
 const service = localService(resourcesPath, () => {
   if (closing) return
-  dialog.showErrorBox(
-    'Kea',
-    'The local service stopped. Reopen Kea to reconnect to your conversations.',
-  )
-  app.quit()
+  accounts?.disconnected()
+  if (!recovering && chat) void restoreService()
 })
+
+async function restoreService() {
+  recovering = true
+  try {
+    // Reauthorize the service privately. Never replay a provider call, an
+    // interrupted command, or the user's access grant after a process exit.
+    while (!closing && chat && !service.url) {
+      while (failures.length && Date.now() - failures[0] > 60000) failures.shift()
+      if (failures.length >= 3) break
+      failures.push(Date.now())
+      await delay(350 * 2 ** (failures.length - 1))
+      if (closing || !chat) return
+      try {
+        await accounts.reconnect()
+        if (service.url && chat && trustedChat(chat.webContents.getURL())) return
+      } catch {
+        await service.stopServer()
+        accounts.disconnected()
+      }
+    }
+    if (!closing && !service.url && chat) {
+      accounts.disconnected(
+        'Kea could not reconnect. Your saved chats are intact. Choose a channel and click Open chat to try again.',
+      )
+      await showSettings()
+      chat?.close()
+    }
+  } catch {
+    if (!closing) dialog.showErrorBox('Kea', 'Reopen Kea to reconnect. Saved chats are preserved.')
+  } finally {
+    recovering = false
+  }
+}
 const trustedChat = (url) => chatPage(url, service.url)
 
 function restrictContents(contents, allowed) {
@@ -105,8 +144,16 @@ function reveal(window) {
   window.focus()
 }
 
+function awaitWindow(win) {
+  const show = () => {
+    if (!win.isDestroyed() && !win.isVisible()) reveal(win)
+  }
+  win.once('ready-to-show', show)
+  win.webContents.once('did-finish-load', show)
+}
 function showSettings() {
   if (settings) return reveal(settings)
+  starting = 'WINDOW'
   const win = (settings = new BrowserWindow({
     title: 'Kea Settings',
     width: 980,
@@ -126,13 +173,19 @@ function showSettings() {
   win.on('closed', () => {
     settings = undefined
   })
-  win.once('ready-to-show', () => reveal(win))
+  awaitWindow(win)
+  starting = 'RESOURCES'
   return win.loadURL(settingsUrl)
 }
 
-async function showChat(url = service.url) {
+async function showChat(url = service.url, restoring = false) {
   if (!service.url || url !== service.url) throw new Error('Reconnect to Kea before opening chat.')
-  if (chat && trustedChat(chat.webContents.getURL())) return reveal(chat)
+  if (chat) {
+    if (!restoring && trustedChat(chat.webContents.getURL())) return reveal(chat)
+    recovered = true
+    await chat.loadURL(url)
+    return
+  }
   const win = (chat = new BrowserWindow({
     title: 'Kea',
     width: 1240,
@@ -169,7 +222,7 @@ async function showChat(url = service.url) {
   win.on('closed', () => {
     if (chat === win) chat = undefined
   })
-  win.once('ready-to-show', () => reveal(win))
+  awaitWindow(win)
   try {
     await win.loadURL(url)
   } catch {
@@ -194,9 +247,11 @@ function focusApp() {
   if (window) reveal(window)
 }
 
+let starting = 'SESSION'
 async function bootstrap() {
   secureSession('settings')
   secureSession('chat')
+  starting = 'MENU'
   const actions = [
     { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: showSettings },
     { type: 'separator' },
@@ -216,13 +271,28 @@ async function bootstrap() {
           { role: 'togglefullscreen' },
         ],
       },
-      { role: 'windowMenu' },
+      ...(process.platform === 'darwin' ? [{ role: 'windowMenu' }] : []),
     ]),
   )
+  starting = 'BRIDGE'
   ipcMain.handle('kea:accounts', (event, method, params) => {
     if (!fromTop(event, settings, trustedSettings))
       throw new Error('Open Settings to manage accounts.')
     return accounts.invoke(method, params)
+  })
+  starting = 'DRAFTS'
+  workspace = await openWorkspace(app.getPath('userData'), safeStorage, (message) => {
+    if (chat && trustedChat(chat.webContents.getURL()))
+      chat.webContents.send('kea:warning', message)
+  })
+  ipcMain.handle('kea:workspace', (event) => {
+    if (!fromTop(event, chat, trustedChat)) throw new Error('Open the Kea chat window first.')
+    const snapshot = { ...workspace.read(), recovered }
+    recovered = false
+    return snapshot
+  })
+  ipcMain.on('kea:draft', (event, key, value) => {
+    if (!closing && fromTop(event, chat, trustedChat)) workspace.update(key, value)
   })
   ipcMain.handle('kea:settings', (event) => {
     if (!fromTop(event, chat, trustedChat))
@@ -233,6 +303,7 @@ async function bootstrap() {
     if (!fromTop(event, chat, trustedChat)) throw new Error('Open the link from the Kea window.')
     return openLink(url)
   })
+  starting = 'ACCOUNTS'
   accounts = await startAccounts({
     app,
     safeStorage,
@@ -249,6 +320,7 @@ async function bootstrap() {
     closeSettings: () => settings?.close(),
     notify,
   })
+  starting = 'START'
   await accounts.ready()
 }
 
@@ -265,6 +337,7 @@ else {
     closing = true
     Promise.allSettled([
       service.stopServer(),
+      workspace?.flush(),
       Promise.resolve().then(() => accounts?.close()),
     ]).then(() => app.quit())
   })
@@ -272,10 +345,22 @@ else {
     .whenReady()
     .then(bootstrap)
     .catch((error) => {
-      console.error('Failed to initialize Kea', error.name, error.code, error.errno)
+      // Report only a component and source locations, never a URL, a path
+      // in the user's profile, a provider response or an account value.
+      const locations = String(error.stack).match(/[a-zA-Z_-]+\.mjs:\d+:\d+/g) || []
+      const code = /^[A-Z_0-9]+$/.test(error.code) ? error.code : ''
+      console.error(
+        'Failed to initialize Kea',
+        'ERR_KEA_' + starting,
+        error.name,
+        code,
+        locations.slice(0, 4).join(' '),
+      )
       dialog.showErrorBox(
         'Kea',
-        'Kea could not open. Close other Kea windows and reopen the app. Your profile is preserved.',
+        'Kea could not open. Close other Kea windows and reopen the app. Your profile is preserved. (' +
+          starting +
+          ')',
       )
       app.quit()
     })

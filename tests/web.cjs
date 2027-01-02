@@ -249,7 +249,7 @@ async function test() {
     await frame.locator('#toolbar').waitFor()
     await projectFiles.alignment(frame)
     const field = await frame.locator('#composer').boundingBox()
-    for (const key of ['folder', 'meter', 'model', 'access', 'effort']) {
+    for (const key of ['folder', 'meter', 'model', 'access', 'effort', 'work']) {
       const rect = await frame.locator('#' + key).boundingBox()
       assert(rect.y >= field.y + field.height - 1, key + ' placed above input')
       assert(
@@ -260,6 +260,10 @@ async function test() {
   }
   await belowInput()
   await shot(page, 'welcome')
+  await frame.locator('#settings').click()
+  await frame.locator('#chat-settings:modal').waitFor()
+  await frame.locator('#settings-close').click()
+  await frame.locator('#chat-settings').waitFor({ state: 'hidden' })
   await frame.locator('#access').click()
   await shot(page, 'permissions')
   await page.keyboard.press('Escape')
@@ -273,6 +277,25 @@ async function test() {
   assert(await frame.locator('body').evaluate((b) => b.scrollWidth <= 320))
   assert(await page.locator('body').evaluate((b) => b.scrollWidth <= 320))
   await page.setViewportSize({ width: 1140, height: 780 })
+  // Lose the acknowledgment after the server accepted the first send.
+  // The retry must use the identical ID without dispatching another turn.
+  await page.evaluate(() => {
+    const send = window.fetch
+    window.acks = []
+    window.fetch = async (url, opts) => {
+      const res = await send(url, opts)
+      if (
+        url === '/api/action/default' &&
+        opts?.method === 'POST' &&
+        JSON.parse(opts.body).kind === 'send'
+      ) {
+        window.acks.push({ id: JSON.parse(opts.body).id, status: res.status })
+        if (window.acks.length === 1) throw new TypeError('Test connection dropped after commit')
+        window.fetch = send
+      }
+      return res
+    }
+  })
   const submit = page.waitForRequest(
     (req) => req.method() === 'POST' && req.url() === host + 'api/action/default',
   )
@@ -280,6 +303,9 @@ async function test() {
   const request = (await submit).postDataJSON()
   await frame.getByText('First visible fragment').waitFor()
   await frame.locator('#stop').waitFor()
+  await page.waitForFunction(() => window.acks.length === 2)
+  const acks = await page.evaluate(() => window.acks)
+  assert(acks.every((r) => r.id === request.id && r.status >= 200 && r.status < 300))
   assert.equal(calls, 1)
   await prompt.fill('Queued while running')
   await prompt.press('Enter')

@@ -137,7 +137,9 @@ pub(super) fn bash(ws: &Workspace) -> Result<Command> {
         paths.push(dir.into())
     }
     #[cfg(unix)]
-    if let Some(dir) = super::workspace::rust_runtime() {
+    // Local Bash already inherits the user's PATH. Do not start a rustup
+    // proxy (which may download a toolchain) before an unrelated command.
+    if let Some(dir) = crate::runtime::bundled_rust() {
         paths.push(dir.join("bin"))
     }
     if let Some(dir) = crate::runtime::packages() {

@@ -17,15 +17,52 @@ let ready = false
 let session = '',
   draft = {},
   recovery
+// The desktop parent mirrors just the selected chat, unsent text and visual
+// preferences. A regular browser keeps drafts scoped to the current tab.
+const desktop = window.keaDesktop
+let initialNotice
+const state = {
+  async restore() {
+    if (!desktop) return
+    desktop.onWarning(notify)
+    const { values, warning, recovered } = await desktop.readWorkspace()
+    this.values = values
+    initialNotice =
+      warning ||
+      (recovered &&
+        'Reconnected to Kea. Check interrupted work before resuming. Local access has been reset.')
+  },
+  read(key) {
+    if (this.values) return this.values[key]
+    try {
+      if (key === 'last') return
+      if (key === 'theme' || key === 'sidebar')
+        return localStorage.getItem('kea:' + key) ?? localStorage.getItem('kea.' + key)
+      return JSON.parse(sessionStorage.getItem('kea:' + key))
+    } catch {}
+  },
+  write(key, value) {
+    if (this.values) {
+      this.values[key] = value
+      desktop.saveDraft(key, value)
+      return
+    }
+    try {
+      if (key === 'last') return
+      if (key === 'theme' || key === 'sidebar') localStorage.setItem('kea:' + key, value)
+      else if (value === null) sessionStorage.removeItem('kea:' + key)
+      else sessionStorage.setItem('kea:' + key, JSON.stringify(value))
+    } catch {
+      notify('Drafts are in memory only. Keep this tab open until they are sent.')
+    }
+  },
+}
 const drafts = new Map()
 const revisions = new Map()
 const queues = new Map()
 function savedQueue() {
   if (!queues.has(session)) {
-    let items
-    try {
-      items = JSON.parse(sessionStorage.getItem('kea:queue:' + session))
-    } catch {}
+    const items = state.read('queue:' + session)
     queues.set(session, Array.isArray(items) ? items : [])
   }
   return queues.get(session)
@@ -48,21 +85,11 @@ function saveQueue(items) {
     queue.push({ id: item.id, text: item.text, pauseAfter: item.pauseAfter === true })
   }
   queues.set(session, queue)
-  const key = 'kea:queue:' + session
-  try {
-    if (queue.length) sessionStorage.setItem(key, JSON.stringify(queue))
-    else sessionStorage.removeItem(key)
-  } catch {
-    notify('Queued messages are in memory only. Keep this tab open until they are sent.')
-  }
+  state.write('queue:' + session, queue.length ? queue : null)
 }
 function editDraft() {
   if (!revisions.has(session)) {
-    let value = null
-    try {
-      value = JSON.parse(sessionStorage.getItem('kea:revision:' + session))
-    } catch {}
-    revisions.set(session, value)
+    revisions.set(session, state.read('revision:' + session) || null)
   }
   return revisions.get(session)
 }
@@ -79,19 +106,11 @@ function saveEdit(value) {
     operation: value.operation,
   }
   revisions.set(session, data)
-  try {
-    const key = 'kea:revision:' + session
-    if (data) sessionStorage.setItem(key, JSON.stringify(data))
-    else sessionStorage.removeItem(key)
-  } catch {}
+  state.write('revision:' + session, data)
 }
 function draftOf(id) {
   if (!drafts.has(id)) {
-    let value = {}
-    try {
-      value = JSON.parse(sessionStorage.getItem('kea:composer:' + id)) || {}
-    } catch {}
-    drafts.set(id, value)
+    drafts.set(id, state.read('composer:' + id) || {})
   }
   return drafts.get(id)
 }
@@ -99,9 +118,7 @@ function save(next) {
   const changed = Boolean(next.text) !== Boolean(draft.text)
   draft = next
   drafts.set(session, next)
-  try {
-    sessionStorage.setItem('kea:composer:' + session, JSON.stringify(next))
-  } catch {}
+  state.write('composer:' + session, next.text ? next : null)
   if (changed) sidebar.render()
 }
 function notify(message) {
@@ -124,17 +141,24 @@ async function api(path, body, signal) {
     path === 'action/' + session &&
     ['send', 'revise', 'resume'].includes(body?.kind) &&
     /^[a-f0-9]{32}$/.test(body.id)
-  const original = { session, port }
+  const original = { session, port, settings: JSON.stringify(current) }
+  const checking = 'Checking whether your message reached Kea…'
   let res
   for (let i = 0; ; i++) {
     try {
       res = await fetch('/api/' + path, options)
+      if (i && $('notice').textContent === checking) notify('')
       break
     } catch (error) {
       if (!(error instanceof TypeError) || !retryable || i >= 3) throw error
-      notify('Checking whether your message reached Kea…')
+      notify(checking)
       await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** i))
-      if (original.session !== session || original.port !== port || body.access !== current.access)
+      if (
+        original.session !== session ||
+        original.port !== port ||
+        body.access !== current.access ||
+        original.settings !== JSON.stringify(current)
+      )
         throw error
     }
   }
@@ -170,7 +194,8 @@ function accept(event) {
       )
         saveEdit(null)
       event.editDraft = matched ? null : editDraft()
-      notify('')
+      notify(initialNotice || '')
+      initialNotice = ''
     }
   } else if (event.kind === 'session') {
     if (active && editDraft()?.operation === active) saveEdit(null)
@@ -340,7 +365,7 @@ function select(id, carry = false) {
     if (!ready) $('recovery').hidden = false
   }, 3000)
 }
-const sidebar = createNavigation({ api, select, notify, draftOf, post })
+const sidebar = createNavigation({ api, select, notify, draftOf, post, state })
 const sessionApi = createSessionApi({
   api,
   sidebar,

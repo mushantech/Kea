@@ -1,5 +1,5 @@
 'use strict'
-// Follow-ups belong to this open chat only. A snapshot never pumps the queue.
+// Follow-ups belong to this chat. A snapshot never pumps the queue.
 let backlog = [],
   paused = false,
   redirecting = null,
@@ -26,7 +26,7 @@ function drawQueue() {
     if (!paused) pump()
   }
   header.append(
-    element('strong', `${paused ? 'Paused' : 'Queued'} · ${backlog.length} · this tab only`),
+    element('strong', `${paused ? 'Paused' : 'Queued'} · ${backlog.length} · this chat`),
     toggle,
   )
   box.append(header)

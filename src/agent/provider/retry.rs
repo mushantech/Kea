@@ -80,6 +80,17 @@ pub(super) fn delay(response: &reqwest::Response) -> Option<Duration> {
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(after)
+        .or_else(|| {
+            response
+                .headers()
+                .get("retry-after-ms")?
+                .to_str()
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .map(Duration::from_millis)
+        })
 }
 pub(super) fn status(code: StatusCode) -> Problem {
     match code.as_u16() {
@@ -94,22 +105,56 @@ pub(super) fn stream_error(packet: &Value) -> Problem {
     } else {
         packet
     };
-    match err["code"].as_str().or_else(|| err["type"].as_str()) {
-        Some("rate_limit_error" | "rate_limit_exceeded") => RATE_LIMIT,
-        Some("insufficient_quota" | "billing_error" | "billing_hard_limit_reached") => QUOTA,
-        Some(
-            "server_error" | "api_error" | "overloaded_error" | "timeout" | "service_unavailable",
-        ) => TEMPORARY,
-        Some("context_length_exceeded" | "model_context_window_exceeded") => crate::error::LARGE,
-        _ => INVALID_TURN,
+    // Gateways can send a generic code plus a more specific type. Never
+    // spend the retry budget on hard account limits or expired credentials.
+    let fields = [err["code"].as_str(), err["type"].as_str()];
+    let has = |keys: &[&str]| fields.iter().flatten().any(|field| keys.contains(field));
+    if has(&[
+        "insufficient_quota",
+        "billing_error",
+        "billing_hard_limit_reached",
+        "usage_limit_reached",
+        "insufficient_chatgpt_quota",
+        "quota_exceeded",
+        "credit_balance_too_low",
+    ]) {
+        QUOTA
+    } else if has(&[
+        "authentication_error",
+        "permission_error",
+        "invalid_api_key",
+        "expired_token",
+        "token_expired",
+        "invalid_token",
+    ]) {
+        crate::error::CONFIG
+    } else if has(&["context_length_exceeded", "model_context_window_exceeded"]) {
+        crate::error::LARGE
+    } else if has(&["rate_limit_error", "rate_limit_exceeded", "rate_limited"]) {
+        RATE_LIMIT
+    } else if has(&[
+        "server_error",
+        "api_error",
+        "overloaded_error",
+        "timeout",
+        "service_unavailable",
+    ]) {
+        TEMPORARY
+    } else {
+        INVALID_TURN
     }
 }
 pub(super) async fn rate_limit(response: reqwest::Response) -> Problem {
     if let Ok(bytes) = super::limited(response, 64 * 1024).await
         && let Ok(error) = serde_json::from_slice::<Value>(&bytes)
-        && stream_error(&error) == QUOTA
     {
-        return QUOTA;
+        let classified = stream_error(&error);
+        if matches!(
+            classified,
+            QUOTA | crate::error::CONFIG | crate::error::LARGE
+        ) {
+            return classified;
+        }
     }
     RATE_LIMIT
 }
@@ -178,7 +223,25 @@ mod tests {
         );
         assert_eq!(
             stream_error(&json!({"error":{"type":"authentication_error"}})),
-            INVALID_TURN
+            crate::error::CONFIG
+        );
+        for kind in [
+            "usage_limit_reached",
+            "billing_hard_limit_reached",
+            "insufficient_chatgpt_quota",
+        ] {
+            assert_eq!(
+                stream_error(&json!({"error":{"code":"rate_limit_exceeded","type":kind}})),
+                QUOTA
+            );
+        }
+        assert_eq!(
+            stream_error(&json!({"code":"expired_token","type":"server_error"})),
+            crate::error::CONFIG
+        );
+        assert_eq!(
+            stream_error(&json!({"code":"unavailable","type":"overloaded_error"})),
+            TEMPORARY
         );
         assert_eq!(status(StatusCode::FOUND), super::super::REJECTED);
     }
