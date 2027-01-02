@@ -149,6 +149,7 @@ window.kea = (() => {
     read: (path) => call('readFile', { path }),
     open: (path) => call('openFile', { path }),
     download: (path) => call('downloadFile', { path }),
+    reveal: (path) => call('revealFile', { path }),
   })
   const settings = Object.freeze({
     open: () => call('openSettings'),
@@ -163,6 +164,7 @@ window.kea = (() => {
   })
   const ui = Object.freeze({
     openExternal: (url) => call('openExternal', { url }),
+    refresh: () => call('refresh'),
     subscribe(fn) {
       workspaceListeners.add(fn)
       connect()
@@ -217,6 +219,10 @@ window.kea = (() => {
       const key = operation
       post({ kind: 'send', text, id: key })
       return key
+    },
+    steer(target, text, { operation = id() } = {}) {
+      post({ kind: 'steer', target, text, id: operation })
+      return operation
     },
     retry: (id, ticket) => call('retry', { id, ticket }),
     stop(id) {

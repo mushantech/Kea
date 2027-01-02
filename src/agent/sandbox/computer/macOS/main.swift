@@ -16,6 +16,7 @@ func run(_ command: Input) async throws -> Object {
         return status()
     }
     if command.action == "status" { return status() }
+    try requireDesktop()
     var selected = command.window
     if command.action == "windows" {
         var result = status()
@@ -49,6 +50,7 @@ func run(_ command: Input) async throws -> Object {
     do {
         for action in actions {
             if count != 0 && action.action != "wait" { try await Task.sleep(nanoseconds: 12_000_000) }
+            try requireDesktop()
             try controller.perform(action)
             count += 1
         }
@@ -71,7 +73,10 @@ func run(_ command: Input) async throws -> Object {
                 }
             }
         }
-        if capture { try await controller.screenshot() }
+        if capture {
+            try requireDesktop()
+            try await controller.screenshot()
+        }
     } catch {
         report["completed"] = count
         report["error"] =

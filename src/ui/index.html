@@ -192,6 +192,9 @@
           </svg>
           <span>Context</span>
         </button>
+        <button id="refreshUI" aria-label="Refresh interface" title="Refresh interface">
+          <svg aria-hidden="true"><use href="#i-restart" /></svg>
+        </button>
         <button id="mobileNew" title="New chat" aria-label="New chat" disabled>
           <svg><use href="#i-compose" /></svg>
         </button>
@@ -220,11 +223,11 @@
           </div>
           <div id="outbox" hidden aria-label="Follow-up queue"></div>
           <div id="follow" hidden>
-            <button id="steer">
-              <svg viewBox="0 0 24 24"><path d="M5 20v-6q0-6 6-6h8m-5-5 5 5-5 5" /></svg>Steer…
+            <button id="steer" title="Add to the running request · Enter">
+              <svg viewBox="0 0 24 24"><path d="M5 20v-6q0-6 6-6h8m-5-5 5 5-5 5" /></svg>Steer ↵
             </button>
-            <button id="enqueue" title="Send after this reply · Enter">
-              <svg viewBox="0 0 24 24"><path d="M3 5h17M3 11h10M3 17h7m7-4v8m-4-4h8" /></svg>Queue ↵
+            <button id="enqueue" title="Send after this reply">
+              <svg viewBox="0 0 24 24"><path d="M3 5h17M3 11h10M3 17h7m7-4v8m-4-4h8" /></svg>Queue
             </button>
           </div>
           <div id="composer" role="form" aria-label="Send message">
@@ -524,29 +527,6 @@
         <button id="meter-context" type="button">View context</button>
         <button id="editMemory" type="button" class="primary">
           <svg aria-hidden="true"><use href="#i-compose" /></svg>Edit context
-        </button>
-      </footer>
-    </dialog>
-    <dialog id="redirect" class="sheet" aria-labelledby="redirectTitle">
-      <header class="sheet-head">
-        <span class="sheet-icon"
-          ><svg aria-hidden="true"><use href="#i-restart" /></svg
-        ></span>
-        <h2 id="redirectTitle">Stop and restart?</h2>
-        <button type="button" id="restartClose" class="sheet-close" aria-label="Close">
-          <svg aria-hidden="true"><use href="#i-close" /></svg>
-        </button>
-      </header>
-      <div class="sheet-body">
-        <p class="sheet-intro">
-          Kea will stop this reply and retry with your guidance. Earlier actions may run again.
-        </p>
-        <div id="guidance"></div>
-      </div>
-      <footer class="sheet-footer">
-        <button id="cancelRestart">Cancel</button
-        ><button id="restart" class="primary">
-          <svg aria-hidden="true"><use href="#i-restart" /></svg>Stop &amp; restart
         </button>
       </footer>
     </dialog>

@@ -532,16 +532,6 @@
 #editor .sheet-body {
   padding-top: 21px;
 }
-#guidance {
-  max-height: 30dvh;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--sheet-fill);
-  padding: 14px 16px;
-  border-radius: 12px;
-  border-left: 3px solid var(--accent);
-}
 .usage-numbers {
   display: flex;
   align-items: baseline;

@@ -1,5 +1,10 @@
 <!doctype html>
-<html lang="en" data-source="__KEA_SOURCE__" data-session="__KEA_NONCE__">
+<html
+  lang="en"
+  data-source="__KEA_SOURCE__"
+  data-revision="__KEA_REVISION__"
+  data-session="__KEA_NONCE__"
+>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
@@ -18,6 +23,11 @@
       allow="focus-without-user-activation *"
     ></iframe>
     <div id="notice" role="status" hidden></div>
+    <div id="update" role="status" hidden>
+      <span>Interface updated</span>
+      <button id="refresh">Refresh</button>
+      <button id="later" aria-label="Dismiss until the next change">Later</button>
+    </div>
     <div id="recovery" hidden><a href="/?builtin">Open built-in chat</a></div>
   </body>
 </html>

@@ -53,15 +53,21 @@ impl Transcript {
     fn push(&mut self, item: Item) {
         self.items.push(item);
     }
-    fn cancel_tool(&mut self) {
-        if let Some(Item::Tool {
-            result: result @ None,
-            ..
-        }) = self.items.last_mut()
+    fn resolve_tool(&mut self, ok: bool, detail: String) {
+        // A user correction can arrive while this tool is still running.
+        if let Some((i, Item::Tool { result, .. })) = self
+            .items
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find(|(_, item)| matches!(item, Item::Tool { result: None, .. }))
         {
-            *result = Some((false, "Interrupted, no result.".into()));
-            self.cache.truncate(self.items.len() - 1);
+            *result = Some((ok, detail));
+            self.cache.truncate(i);
         }
+    }
+    fn cancel_tool(&mut self) {
+        self.resolve_tool(false, "Interrupted, no result.".into());
     }
     pub fn load(&mut self, history: &Value, active: &Value) {
         *self = Self::default();
@@ -139,37 +145,39 @@ impl Transcript {
                 });
             }
             "result" => {
-                if let Some(Item::Tool {
-                    result: result @ None,
-                    ..
-                }) = self.items.last_mut()
+                let mut detail = output(e);
+                if e["name"] == "computer"
+                    && let Some(ms) = e["output"]["elapsedMs"].as_u64()
                 {
-                    let mut detail = output(e);
-                    if e["name"] == "computer"
-                        && let Some(ms) = e["output"]["elapsedMs"].as_u64()
-                    {
-                        detail = format!("{ms} ms · {detail}");
-                    }
-                    *result = Some((e["ok"] == true, detail));
-                    self.cache.truncate(self.items.len() - 1);
+                    detail = format!("{ms} ms · {detail}");
                 }
+                self.resolve_tool(e["ok"] == true, detail);
                 self.progress = "Reading results".into();
             }
+            "steer" => self.push(Item::User(text(&e["text"]))),
+            "projectWait" => self.progress = "Waiting for another tool in this folder".into(),
             "review" => {
                 self.progress = if e["purpose"] == "permission" {
-                    "Reviewing action"
+                    format!("Reviewing action · {}", text(&e["model"]))
                 } else {
-                    "Checking the goal"
+                    "Checking the goal".into()
                 }
-                .into()
             }
+            "approval" if e["source"] == "local" && e["allowed"] == true => (),
             "approval" => self.push(Item::Note(
                 format!(
-                    "{} · {}",
+                    "{} · {} · {}",
                     if e["allowed"] == true {
                         "Approved"
                     } else {
                         "Denied"
+                    },
+                    if e["source"] == "local" {
+                        "Local rules".into()
+                    } else if e["model"].is_string() {
+                        text(&e["model"])
+                    } else {
+                        text(&e["name"])
                     },
                     text(&e["reason"])
                 ),
@@ -177,11 +185,19 @@ impl Transcript {
             )),
             "checkpoint" => self.push(Item::Note(
                 format!("{} · {}", text(&e["decision"]), text(&e["reason"])),
-                matches!(e["decision"].as_str(), Some("blocked" | "unverified")),
+                matches!(
+                    e["decision"].as_str(),
+                    Some("blocked" | "paused" | "unverified")
+                ),
             )),
             "retry" => {
                 if e["partial"] == true {
-                    self.items.truncate(self.attempt_start);
+                    // A partial model attempt can overlap a user correction.
+                    let mut index = 0;
+                    self.items.retain(|item| {
+                        index += 1;
+                        index <= self.attempt_start || matches!(item, Item::User(_))
+                    });
                     self.cache.truncate(self.attempt_start);
                 }
                 self.progress = format!(

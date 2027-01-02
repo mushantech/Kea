@@ -22,10 +22,11 @@ use reqwest::{Client, StatusCode, header::CONTENT_TYPE, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::{collections::BTreeSet, time::Duration};
+pub(super) use usage::Review;
 use usage::{Meter, Usage};
 use zeroize::Zeroizing;
 
@@ -233,7 +234,7 @@ pub(super) struct Connection<'a> {
     effort: Effort,
     pub caps: Capabilities,
     pricing: Option<crate::config::Pricing>,
-    meter: Mutex<Meter>,
+    meter: Arc<Mutex<Meter>>,
     include_usage: AtomicBool,
 }
 impl<'a> Connection<'a> {
@@ -254,7 +255,7 @@ impl<'a> Connection<'a> {
             effort,
             caps,
             pricing: config.details().pricing,
-            meter: Mutex::default(),
+            meter: Arc::default(),
             include_usage: AtomicBool::new(true),
         };
         c.check(&config.model)?;
@@ -313,16 +314,48 @@ impl<'a> Connection<'a> {
     pub async fn query(&self, prompt: String, observer: Option<&Feed<'_>>) -> Result<Turn> {
         self.isolated(None, prompt, observer).await
     }
+    /// Approval can use a smaller model on this credential's active channel.
+    /// Share the connection pool and bill each call at its own model's rates.
+    pub fn main_config(&self) -> &Config {
+        self.config
+    }
+    pub fn reviewer_unavailable(err: Problem) -> bool {
+        retry::unavailable(err)
+    }
+    pub fn reviewer<'b>(&self, config: &'b Config) -> Connection<'b> {
+        Connection {
+            config,
+            client: self.client.clone(),
+            key: self.key.clone(),
+            effort: if config.details().efforts.iter().any(|e| e == "low") {
+                Effort::Low
+            } else {
+                Effort::Auto
+            },
+            caps: Capabilities::default(),
+            pricing: config.details().pricing,
+            meter: self.meter.clone(),
+            include_usage: AtomicBool::new(self.include_usage.load(Ordering::Relaxed)),
+        }
+    }
     /// A fresh, tool-free model request. Reviewer instructions are kept out
     /// of the untrusted proposal and never enter the agent transcript.
     pub async fn review(
         &self,
+        purpose: Review,
         instructions: &str,
         data: Value,
         observer: &Feed<'_>,
     ) -> Result<Turn> {
-        self.isolated(Some(instructions), data.to_string(), Some(observer))
-            .await
+        let result = self
+            .isolated(Some(instructions), data.to_string(), Some(observer))
+            .await;
+        let usage = result.as_ref().ok().and_then(|turn| turn.usage);
+        self.meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .review(purpose, usage);
+        result
     }
     async fn isolated(
         &self,

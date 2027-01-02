@@ -74,6 +74,7 @@ pub(super) struct Context {
     pub(super) advice: Option<String>,
     pub(super) cue: String,
     goal: String,
+    updates: Vec<String>,
     blocks: Blocks,
     undo: Option<(Blocks, usize)>,
     compact_percent: u8,
@@ -89,6 +90,7 @@ impl Context {
             advice: None,
             cue: String::new(),
             goal: goal.to_owned(),
+            updates: Vec::new(),
             blocks: Blocks {
                 history: prior.to_vec().into(),
                 ..Default::default()
@@ -142,6 +144,13 @@ impl Context {
             .flatten()
             .any(|row| row["role"] == "tool" && row["tool_call_id"] == id)
     }
+    pub fn steer(&mut self, text: &str) {
+        self.updates.push(text.to_owned());
+        self.begin();
+        // Only the position lives in an editable round. The user's exact
+        // instructions stay pinned even if a policy deletes or reorders rounds.
+        self.push(json!({"keaUpdate":self.updates.len()}));
+    }
     pub fn begin(&mut self) {
         self.blocks.rounds.push_back(Vec::new());
     }
@@ -189,7 +198,23 @@ impl Context {
                     self.blocks.summary.iter().cloned().collect::<Vec<_>>().join("\n")
                 )}));
             }
-            messages.extend(self.blocks.rounds.iter().flatten().cloned());
+            // Drain through each surviving position in submission order.
+            // An edit may have removed all positions, or kept a later one
+            // first. Equal user messages are distinct, as are tool receipts.
+            let mut updates = self
+                .updates
+                .iter()
+                .map(|text| json!({"role":"user","content":text}));
+            let mut sent = 0;
+            for message in self.blocks.rounds.iter().flatten() {
+                if let Some(end) = message["keaUpdate"].as_u64() {
+                    messages.extend(updates.by_ref().take(end.saturating_sub(sent) as usize));
+                    sent = sent.max(end);
+                } else {
+                    messages.push(message.clone());
+                }
+            }
+            messages.extend(updates);
             // Keep transient state next to the observations it describes.
             // Never inject it into the user's goal, a tool result or history.
             if !self.cue.is_empty() {
@@ -277,7 +302,11 @@ impl Context {
         }
         saved.push(Memory::Exchange {
             source: None,
-            request: self.goal.clone(),
+            request: std::iter::once(&self.goal)
+                .chain(&self.updates)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n\n"),
             answer,
         });
         saved
@@ -339,6 +368,32 @@ fn describe(round: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn user_corrections_stay_ordered_even_after_edits_and_compaction() {
+        let mut ctx = Context::new(json!({"role":"system","content":"rules"}), &[], "start");
+        ctx.steer("red");
+        ctx.steer("blue");
+        ctx.steer("red");
+        assert!(ctx.runtime_items().is_empty());
+        ctx.blocks.rounds.swap(2, 0);
+        ctx.blocks.rounds.remove(1);
+        for _ in 0..=2 {
+            let raw = ctx.encode(json!({})).unwrap();
+            assert!(!raw.contains("keaUpdate"));
+            let body: Value = serde_json::from_str(&raw).unwrap();
+            let messages = body["messages"].as_array().unwrap();
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| m["role"] == "user")
+                    .map(|m| m["content"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["start", "red", "blue", "red"]
+            );
+            ctx.blocks.rounds.pop_front();
+        }
+    }
+
     #[test]
     fn a_method_match_is_ephemeral_and_cannot_replace_the_request_or_system_prompt() {
         let system = json!({"role":"system","content":"policy"});

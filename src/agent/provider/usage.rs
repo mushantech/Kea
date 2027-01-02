@@ -68,8 +68,29 @@ impl Usage {
     }
 }
 
+pub(in crate::agent) enum Review {
+    Permission,
+    Goal,
+}
+
+#[derive(Default)]
+struct Checks {
+    count: u64,
+    reported: u64,
+    tokens: u64,
+}
+
+impl Checks {
+    fn tokens(&self) -> Option<u64> {
+        (self.reported == self.count).then_some(self.tokens)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Meter {
+    local: u64,
+    permissions: Checks,
+    goals: Checks,
     requests: u64,
     interrupted: u64,
     reports: u64,
@@ -78,6 +99,22 @@ pub(super) struct Meter {
     usd: f64,
 }
 impl Meter {
+    // These are logical checks. A rejected model request can have no usage.
+    // Do not count a missing report as free or add it to the total twice.
+    pub(super) fn review(&mut self, purpose: Review, usage: Option<Usage>) {
+        let checks = match purpose {
+            Review::Permission => &mut self.permissions,
+            Review::Goal => &mut self.goals,
+        };
+        checks.count += 1;
+        if let Some(tokens) = usage
+            .and_then(|u| u.input.checked_add(u.output))
+            .and_then(|tokens| checks.tokens.checked_add(tokens))
+        {
+            checks.tokens = tokens;
+            checks.reported += 1;
+        }
+    }
     pub(super) fn interrupted(&mut self) {
         self.interrupted += 1;
     }
@@ -101,6 +138,9 @@ impl Meter {
         // Keep the measured totals and historical estimate with this answer.
         // Never reprice an old turn when the user changes models or channels.
         event["cost"] = json!({
+            "localChecks":self.local,
+            "permissionReviews":self.permissions.count,"permissionTokens":self.permissions.tokens(),
+            "goalChecks":self.goals.count,"goalTokens":self.goals.tokens(),
             "requests":self.requests,"reported":self.reports,"interrupted":self.interrupted,"source":source,"equivalent":subscription,
             "inputTokens":self.totals.input,"outputTokens":self.totals.output,
             "cacheReadTokens":self.totals.read,"cacheWriteTokens":self.totals.write,
@@ -110,6 +150,9 @@ impl Meter {
 }
 
 impl Connection<'_> {
+    pub(in crate::agent) fn local_check(&self) {
+        self.meter.lock().unwrap_or_else(|e| e.into_inner()).local += 1;
+    }
     pub(in crate::agent) fn account(&self, event: &mut Value) {
         let source = self.pricing.as_ref().map(|p| p.source);
         self.meter.lock().unwrap_or_else(|e| e.into_inner()).write(

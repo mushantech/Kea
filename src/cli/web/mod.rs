@@ -130,6 +130,8 @@ impl Server {
             .route("/api/sessions", get(list).post(manage))
             .route("/api/folder", post(folder_picker))
             .route("/api/file/{session}", post(project_file))
+            .route("/api/reveal/{session}", post(reveal_file))
+            .route("/api/interface", get(interface_version))
             .route("/api/stream/{session}", get(stream))
             .route("/api/read/{session}/{view}", get(read))
             .route("/api/context/{session}/{at}", get(checkpoint))
@@ -225,12 +227,26 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     }
     response
 }
+async fn revision(root: Option<PathBuf>) -> String {
+    tokio::task::spawn_blocking(move || root.map(|p| ui::revision(&p)).unwrap_or_default())
+        .await
+        .unwrap_or_default()
+}
+async fn interface_version(State(app): State<App>) -> Json<Value> {
+    Json(json!({"revision":revision(app.ui).await}))
+}
 async fn index(State(app): State<App>, request: Request) -> Response {
+    let version = if app.builtin || request.uri().query() == Some("builtin") {
+        String::new()
+    } else {
+        revision(app.ui.clone()).await
+    };
     let builtin = app.builtin
         || request.uri().query() == Some("builtin")
         || app.ui.as_deref().is_none_or(ui::is_builtin);
     let shell = include_str!("shell.html")
         .replace("__KEA_NONCE__", &app.nonce)
+        .replace("__KEA_REVISION__", &version)
         .replace("__KEA_SOURCE__", if builtin { "builtin" } else { "ui" });
     Html(shell).into_response()
 }
@@ -248,6 +264,38 @@ async fn personal(State(app): State<App>, Path(file): Path<String>) -> Response 
 #[serde(deny_unknown_fields)]
 struct FileRequest {
     path: String,
+}
+
+async fn reveal_file(
+    State(app): State<App>,
+    Path(session): Path<String>,
+    Json(input): Json<FileRequest>,
+) -> Response {
+    let room = match app.sessions.room(&session) {
+        Ok(room) => room,
+        Err(e) => return fail(e),
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let (path, _handle) = kea::agent::library::checked_file(
+            room.profile(),
+            room.name(),
+            room.options().workspace.as_deref(),
+            &input.path,
+        )
+        .map_err(|_| {
+            Problem(
+                StatusCode::NOT_FOUND,
+                "File unavailable. Check the relative path in this project, then retry.",
+            )
+        })?;
+        folder::reveal(&path)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => Json(json!({"requested":true})).into_response(),
+        Ok(Err(e)) => fail(e),
+        Err(_) => fail(kea::error::STORAGE),
+    }
 }
 
 /// Project bytes never become executable UI assets. The host fetches them
@@ -439,6 +487,12 @@ enum Action {
         text: String,
         access: Access,
     },
+    Steer {
+        target: String,
+        id: String,
+        text: String,
+        access: Access,
+    },
     Revise {
         id: String,
         text: String,
@@ -481,6 +535,12 @@ async fn action(
     };
     let r = match input {
         Action::Send { id, text, access } => room.start(id, text, access),
+        Action::Steer {
+            target,
+            id,
+            text,
+            access,
+        } => room.steer(&target, &id, &text, access),
         Action::Revise {
             id,
             text,

@@ -82,7 +82,7 @@ const provider = createServer(async (req, res) => {
     assert(!data.includes(key))
     const body = JSON.parse(data)
     assert(body.stream)
-    const desktop = body.tools.some((t) => t.function.name === 'computer')
+    const desktop = body.tools?.some((t) => t.function.name === 'computer')
     res.setHeader('Content-Type', 'text/event-stream')
     calls++
     if (calls === 1) {
@@ -139,6 +139,30 @@ const provider = createServer(async (req, res) => {
     } else if (calls === 10) {
       assert(!desktop)
       answer(res, 'Personal chat works.')
+    } else if (body.messages.at(-1).content === 'Write the test receipt') {
+      tool(res, 'bash', { script: 'printf verified > review.txt' })
+    } else if (!body.tools && body.messages[0].content.includes('single proposed local action')) {
+      assert.equal(body.model, 'qwen3-4b')
+      assert.equal(
+        JSON.parse(JSON.parse(body.messages.at(-1).content).proposal.function.arguments).script,
+        'printf verified > review.txt',
+      )
+      answer(res, JSON.stringify({ decision: 'approve', reason: 'Requested test file.' }))
+    } else if (
+      body.messages.at(-1).role === 'tool' &&
+      body.messages.at(-2)?.tool_calls?.[0]?.function.arguments.includes('review.txt')
+    ) {
+      assert.equal(body.model, 'fixture-reasoner')
+      assert.equal(JSON.parse(body.messages.at(-1).content).exitCode, 0)
+      answer(res, 'Review receipt saved.')
+    } else if (body.messages.at(-1).content === 'Already confirmed') {
+      assert(desktop)
+      answer(res, 'Same permissions.')
+    } else if (body.messages.at(-1).content === 'Keep working here') {
+      assert(desktop)
+      assert.equal(body.messages.at(-2).role, 'assistant')
+      assert.match(body.messages.at(-2).content, /ready/)
+      answer(res, 'Steered exactly once.')
     } else if (body.messages.at(-1).content === 'Hold for a follow-up') {
       chunk(res, packet({ content: 'Waiting for follow-up' }))
       await new Promise((resolve) => {
@@ -247,7 +271,8 @@ async function test() {
   }
   async function pick(name, id) {
     await frame.locator('#' + name + ':enabled').click()
-    if (name === 'access' && id === 'full') page.once('dialog', (d) => d.accept())
+    if (name === 'access' && ['full', 'approve'].includes(id))
+      page.once('dialog', (d) => d.accept())
     await frame.locator('#items [data-id="' + id + '"]').click()
   }
   // Fail the index twice before the first frame exists. Advance the
@@ -349,7 +374,7 @@ async function test() {
   assert(acks.every((r) => r.id === request.id && r.status >= 200 && r.status < 300))
   assert.equal(calls, 1)
   await prompt.fill('Queued while running')
-  await prompt.press('Enter')
+  await frame.locator('#enqueue').click()
   await frame.locator('#outbox').getByText('Queued while running').waitFor()
   assert.equal(await prompt.inputValue(), '')
   await prompt.fill('下一条草稿')
@@ -362,10 +387,7 @@ async function test() {
   assert.equal(await prompt.inputValue(), '下一条草稿')
   assert.equal(await frame.locator('.user').count(), 1)
   assert.equal(calls, 1)
-  await frame.locator('#steer').click()
-  await frame.locator('#redirect:modal').waitFor()
-  await shot(page, 'restart-editor')
-  await frame.locator('#cancelRestart').click()
+  assert.equal(await frame.locator('#redirect').count(), 0)
   assert.equal(await prompt.inputValue(), '下一条草稿')
   assert.equal(calls, 1)
   await belowInput()
@@ -526,7 +548,14 @@ async function test() {
   )
   await fs.copyFile(join(ui, 'kea-coral.svg'), join(ui, 'kea.svg'))
   await fs.appendFile(css, '\nbody { --personal-preview: yes; }')
-  await page.reload()
+  await page.locator('#update:visible').waitFor({ timeout: 8500 })
+  await prompt.fill('Keep my draft through UI changes')
+  await page.locator('#refresh').click()
+  await page.waitForLoadState('domcontentloaded')
+  await frame.locator('.brand img[src="kea.svg"]').waitFor()
+  await ready()
+  assert.equal(await prompt.inputValue(), 'Keep my draft through UI changes')
+  await prompt.fill('')
   await ready()
   assert.equal(
     await frame
@@ -563,18 +592,62 @@ async function test() {
   await ready()
   await pick('access', 'full')
   await frame.locator('#access[data-mode=full]').waitFor()
-  const dialogSeen = page.waitForEvent('dialog')
-  await prompt.fill('Cancel the custom request')
-  const attempt = prompt.press('Enter')
-  const dialog = await dialogSeen
-  await dialog.dismiss()
-  await attempt
-  await page
-    .locator('#notice')
-    .getByText(/cancelled/)
+  const unexpected = []
+  const dismiss = (d) => {
+    unexpected.push(d.type())
+    return d.dismiss()
+  }
+  page.on('dialog', dismiss)
+  await send('Already confirmed')
+  await frame.getByText('Same permissions.').waitFor()
+  await ready()
+  await send('Hold for a follow-up')
+  await frame.getByText('Waiting for follow-up').waitFor()
+  await prompt.fill('Keep working here')
+  await frame.locator('#steer').click()
+  await frame
+    .locator('.user.steer')
+    .getByText('Keep working here')
+    .or(frame.locator('.user.steer').filter({ hasText: 'Keep working here' }))
+    .first()
     .waitFor()
-  assert.equal(calls, 10)
-  assert.equal(await prompt.inputValue(), 'Cancel the custom request')
+  assert.equal(await prompt.inputValue(), '')
+  assert.equal(await frame.locator('dialog[open]').count(), 0)
+  await prompt.fill('Still my draft')
+  await Promise.all([page.waitForEvent('load'), frame.locator('#refreshUI').click()])
+  await frame.locator('.user.steer').waitFor()
+  assert.equal(await prompt.inputValue(), 'Still my draft')
+  finishQueue()
+  await frame.getByText('Steered exactly once.').waitFor()
+  await ready()
+  assert.equal(await frame.locator('.steer').count(), 1)
+  assert.equal(await prompt.inputValue(), 'Still my draft')
+  assert.deepEqual(unexpected, [])
+  assert.equal(calls, 13)
+  await send('Hold for a follow-up')
+  await frame.getByText('Waiting for follow-up', { exact: true }).last().waitFor()
+  await prompt.fill('Run this once')
+  await frame.locator('#enqueue').click()
+  await frame.locator('#outbox').getByText('Run this once').waitFor()
+  // Let the original user gesture expire before a long task drains its queue.
+  await page.waitForFunction(() => !navigator.userActivation.isActive, null, { timeout: 10000 })
+  finishQueue()
+  await frame.getByText('Processed the follow-up').waitFor()
+  await ready()
+  assert.deepEqual(unexpected, [])
+  page.off('dialog', dismiss)
+  await pick('access', 'approve')
+  await frame.locator('#access[data-mode=approve]').waitFor()
+  page.on('dialog', dismiss)
+  await send('Write the test receipt')
+  await frame.getByText('Review receipt saved.').waitFor()
+  await ready()
+  await frame.locator('#meter').click()
+  assert.match(await frame.locator('#estimateNote').innerText(), /1 permission review/)
+  await frame.locator('#meterClose').click()
+  assert.deepEqual(unexpected, [])
+  page.off('dialog', dismiss)
+  await prompt.fill('')
   await frame.locator('#private').click()
   const mascot = frame.locator('#welcome img')
   await mascot.waitFor()
@@ -607,7 +680,8 @@ async function test() {
   const previousCalls = calls
   await send('Hold for a follow-up')
   await frame.getByText('Waiting for follow-up').waitFor()
-  await send('Run this once')
+  await prompt.fill('Run this once')
+  await frame.locator('#enqueue').click()
   await frame.locator('#outbox').getByText('Run this once').waitFor()
   await prompt.fill('Unsent text during the follow-up')
   finishQueue()

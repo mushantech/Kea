@@ -9,6 +9,15 @@
     dialogType,
     generation = 0
   const menu = $('menu')
+  const refresh = $('refreshUI')
+  refresh.title = 'Refresh interface · ' + (/Mac/.test(navigator.platform) ? '⌘R' : 'Ctrl+R')
+  refresh.onclick = async () => {
+    try {
+      await kea.ui.refresh()
+    } catch (error) {
+      $('voice-status').textContent = error.message
+    }
+  }
   const choices = {
     access: [
       [
@@ -24,7 +33,7 @@
       [
         'approve',
         'Approve for me',
-        'Run local tools after a separate model review of each action. Reviews use credits and can make mistakes.',
+        'Check routine tools locally. Complex actions may need a paid review on this channel.',
       ],
       [
         'full',

@@ -27,6 +27,11 @@ function createSessionApi({ api, sidebar, inspect, authorize, current }) {
       if (!valid(session, /^[a-zA-Z0-9_-]{1,80}$/)) throw Error(invalid)
       let value, later
       switch (method) {
+        case 'refresh':
+          if (!navigator.userActivation.isActive) throw Error('Click Refresh in this chat.')
+          value = { requested: true }
+          later = () => location.reload()
+          break
         case 'openSettings':
           if (!navigator.userActivation.isActive) throw Error('Click Settings in this chat.')
           if (window.keaDesktop) await window.keaDesktop.openSettings()
@@ -46,6 +51,7 @@ function createSessionApi({ api, sidebar, inspect, authorize, current }) {
         case 'readFile':
         case 'openFile':
         case 'downloadFile':
+        case 'revealFile':
           if (session !== origin.session) throw Error(invalid)
           value = await projectFile(api, origin.session, method, p.path, same)
           break
@@ -78,7 +84,7 @@ function createSessionApi({ api, sidebar, inspect, authorize, current }) {
             p.value === 'approve' &&
             origin.access !== 'approve' &&
             !confirm(
-              'Enable Approve for me in this chat?\n\nA separate model call reviews each tool. Approved actions run with your account’s local files, network and desktop access. A model can make mistakes. Each review uses provider credits.',
+              'Enable Approve for me in this chat?\n\nKea checks routine actions locally. Ambiguous actions can use a lighter model on this channel and incur charges. Approved tools run with your local files, network and desktop access. Trust this chat and its interface before enabling.',
             )
           )
             throw Error('Automatic approval was not enabled.')
@@ -179,7 +185,7 @@ function createSessionApi({ api, sidebar, inspect, authorize, current }) {
             !navigator.userActivation.isActive
           )
             throw Error(invalid)
-          authorize('Resume the last persistent request using its saved progress.')
+          authorize()
           value = await (
             await api('action/' + origin.session, {
               kind: 'resume',
@@ -200,7 +206,7 @@ function createSessionApi({ api, sidebar, inspect, authorize, current }) {
             !p.text.trim()
           )
             throw Error(invalid)
-          authorize(p.text)
+          authorize()
           const res = await api('action/' + origin.session, {
             kind: 'revise',
             id: p.operation,

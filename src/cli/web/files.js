@@ -92,7 +92,11 @@ async function projectFile(api, session, method, path, same) {
     throw Error('Choose a relative file path in the current project.')
   const name = path.split('/').at(-1)
   if (method !== 'readFile' && !navigator.userActivation.isActive)
-    throw Error('Click the file to open or download it.')
+    throw Error('Click the file action in this chat.')
+  if (method === 'revealFile') {
+    if (!same()) throw Error('Open the chat containing this file.')
+    return (await api('reveal/' + session, { path })).json()
+  }
   let tab
   if (method === 'openFile') {
     tab = window.open('about:blank', '_blank')

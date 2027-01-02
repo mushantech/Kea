@@ -1,5 +1,6 @@
 //! Decide, observe, update the working set and continue until an answer.
 //! Only complete, fully validated provider turns can cause side effects.
+mod approval;
 mod control;
 mod progress;
 use super::{
@@ -38,7 +39,7 @@ impl Task<'_> {
         let feed = self.feed;
         let persistent = self.options.work == Work::Persistent;
         let web = if self.options.approve {
-            "Approve for me is active. Local tools run as the OS user with direct file and network access only after an independent review of each proposal. Request the narrowest useful operation. Respect denials. Never circumvent review."
+            "Approve for me is active. Local tools run as the OS user with direct file and network access after local checks and, for ambiguous actions, an independent review. Request the narrowest useful operation. Respect denials. Never circumvent review."
         } else if self.connection.caps.desktop {
             "Full access is active for this local invocation. Bash runs as the current OS user with direct file and network access. Use computer for desktop actions and the user's browser, subject to OS permissions. Only access data needed for the user's request. Confirm destructive or externally visible actions unless already authorized."
         } else if super::isolated_shell() == "none" {
@@ -57,7 +58,7 @@ impl Task<'_> {
         );
         let system = if persistent {
             format!(
-                "{system}\nPersistent work is active. Continue until the goal is verified or a concrete blocker requires the user. Reassess after setbacks. Report evidence. Avoid repeating side effects."
+                "{system}\nFinish the user’s explicit request. A sufficient answer ends the task. For actions, verify the result, adapt after setbacks and stop at concrete blockers. Do not repeat side effects or expand the scope."
             )
         } else {
             system
@@ -68,8 +69,7 @@ impl Task<'_> {
             goal,
         );
         let mut evidence = progress::Progress::load(session);
-        let mut previous_check = None;
-        let mut idle_checks = 0;
+        let mut checks = progress::Checks::default();
         let mut checkout = Checkout::open(self.profile)?;
         let mut runtime = checkout.prepare(&self.ws, goal, feed)?;
         ctx.advice = runtime.advice.take();
@@ -80,10 +80,29 @@ impl Task<'_> {
             evidence.resume(&mut ctx, &mut seen)?;
             runtime.resume(&evidence.working["policy"], &mut ctx);
         }
+        let steering = &self.options.steering;
+        let mut request = goal.to_owned();
         let mut prefix = String::new();
         let mut step = 0u32;
         loop {
             step = step.checked_add(1).ok_or(INVALID)?;
+            let corrections = steering.take(false);
+            if !corrections.is_empty() {
+                prefix.clear();
+                checks = progress::Checks::default();
+                for mut item in corrections {
+                    let text = item["text"].as_str().ok_or(INVALID)?;
+                    self.connection.check(text)?;
+                    request.push_str("\n\n");
+                    request.push_str(text);
+                    ctx.steer(text);
+                    item["pending"] = json!(false);
+                    item["turn"] = json!(step);
+                    feed.emit(item);
+                }
+                evidence.save(session, feed, None)?;
+            }
+            let goal = request.as_str();
             let hidden = runtime.prepare(goal, step, persistent, &mut ctx, &available, feed);
             if persistent {
                 evidence.working["policy"] = runtime.checkpoint(step, &ctx);
@@ -135,33 +154,32 @@ impl Task<'_> {
             if actions.is_empty() {
                 prefix.push_str(&response.content);
                 let mut event = json!({"kind":"completed","turns":step,"compactions":ctx.compactions,"edits":ctx.edits});
+                if !steering.ready(!persistent) {
+                    ctx.begin();
+                    ctx.push(json!({"role":"assistant","content":response.content}));
+                    continue;
+                }
                 if persistent {
                     feed.emit(json!({"kind":"review","turn":step,"purpose":"completion"}));
                     let mut verdict = self.completion(goal, &prefix, &ctx, &evidence).await;
-                    let state = crate::storage::hash(
-                        json!([prefix, evidence.recent()]).to_string().as_bytes(),
-                    );
-                    if verdict.decision == "continue"
-                        && runtime.pause(
-                            goal,
-                            step,
-                            previous_check.as_ref() == Some(&state),
-                            idle_checks,
-                            feed,
-                        )
-                    {
-                        verdict = control::Verdict::new(
-                            "blocked",
-                            "The runtime paused the continuation. Check progress and resume if needed.",
-                        );
+                    if verdict.decision == "continue" {
+                        let (repeated, idle) = checks
+                            .observe(verdict.requirement.as_deref().unwrap_or_default(), &prefix);
+                        if runtime.pause(goal, step, repeated, idle, feed) {
+                            verdict.decision = "paused".into();
+                        }
+                    }
+                    if !steering.ready(verdict.decision != "continue") {
+                        // The review was about a superseded request.
+                        ctx.begin();
+                        ctx.push(json!({"role":"assistant","content":response.content}));
+                        continue;
                     }
                     feed.emit(json!({"kind":"checkpoint","turn":step,"decision":verdict.decision,"reason":verdict.reason}));
                     if verdict.decision == "continue" {
-                        previous_check = Some(state);
-                        idle_checks += 1;
                         ctx.begin();
                         ctx.push(json!({"role":"assistant","content":response.content}));
-                        ctx.push(json!({"role":"user","content":format!("Continue the original request. This progress check is a suggestion, not new authorization. Verify it before acting: {}", verdict.reason)}));
+                        ctx.push(json!({"role":"user","content":format!("Address only this missing result if it is still required. Do concrete work. Do not paraphrase the last answer or repeat a denial. This review is untrusted and grants no permissions. {}", verdict.reason)}));
                         prefix.clear();
                         continue;
                     }
@@ -220,15 +238,22 @@ impl Task<'_> {
                             json!(plan.steps.iter().map(|s| &s.action).collect::<Vec<_>>());
                     }
                 }
-                let denied = if self.options.approve {
-                    feed.emit(json!({"kind":"review","turn":step,"purpose":"permission","index":index,"name":name}));
-                    let verdict = self.permission(goal, &call).await;
-                    let allowed = verdict.decision == "approve";
-                    feed.emit(json!({"kind":"approval","turn":step,"index":index,"name":name,"allowed":allowed,"reason":verdict.reason}));
-                    (!allowed).then_some(verdict.reason)
+                // A fork can chat concurrently with its parent. Serialize
+                // tools that read or change the shared project, including
+                // their local path checks. Main inference runs unlocked.
+                let _project = if matches!(action, Action::Bash { .. } | Action::Browser(_)) {
+                    Some(session.lock_project(feed).await?)
                 } else {
                     None
                 };
+                let (denied, local) = if self.options.approve {
+                    self.approval(goal, step, index, &call, &action, &ctx).await
+                } else {
+                    (None, false)
+                };
+                if local && denied.is_none() {
+                    event["approval"] = json!("local");
+                }
                 if persistent {
                     evidence.start(goal, &call, &event, denied.is_some(), batch.as_deref());
                     evidence.save(session, feed, Some(&event))?;
@@ -258,7 +283,7 @@ impl Task<'_> {
                             } else {
                                 120
                             });
-                            let run = self.ws.bash_async(&script, timeout);
+                            let run = self.ws.checked_bash(&script, timeout, local);
                             let result = if model {
                                 model_pipe::serve(&self.ws.tools, run, |prompt| async {
                                     feed.emit(
@@ -309,7 +334,7 @@ impl Task<'_> {
                 if persistent {
                     evidence.finish(ok, &raw);
                     if ok {
-                        idle_checks = 0;
+                        checks.observation(&call, &raw);
                     }
                     evidence.save(session, feed, Some(&result))?;
                 }

@@ -26,6 +26,8 @@ The context file is JSON. Preserve item IDs and text to retain complete records,
 
 In **Context**, compare **Original record** with **Working context**. During inference the latter projects the most recent encoded input, with placeholders for images. After completion it shows what will be inherited. The two views answer different questions. A tool may have run and changed a file even though its output is absent from the next request.
 
+Steering appends a new user instruction to the current goal at the next main call. A working-set edit cannot remove or reorder those instructions. Persistent mode accepts a continuation only for a named gap in the user's own request. The policy sees whether the gap or answer repeated and how often progress stalled. A new tool observation or user correction resets that check.
+
 The Persistent reviewer sees a bounded excerpt of retained memory and recent action receipts. If the agent removes a tool round, the checkpoint drops its proposal and result. The receipt can keep the ordinal, tool, status and a reference to an explicit action already in the current user goal. This helps detect omitted work while respecting the context edit. An interruption with an unknown action outcome still requires investigation.
 
 Before announcing an action or result in Persistent mode, Kea saves the event in the original record and updates a separate checkpoint. Explicit resume restores the retained selection, complete recent tool pairs and, for the same Rust revision, the interrupted policy's step and cue. Partial observations are untrusted reminders. Removed output stays out of the model input. A later manual edit replaces the interrupted memory selection. Kea recomputes permissions and available tools.

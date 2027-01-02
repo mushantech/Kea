@@ -31,7 +31,14 @@ function reply(i, body, res, board) {
     assert.equal(body.messages.length, 2)
     const review = JSON.parse(body.messages.at(-1).content)
     assert.equal(Boolean(review.proposal), decision === 'approve')
-    answer(res, JSON.stringify({ decision, reason }))
+    answer(
+      res,
+      JSON.stringify({
+        decision,
+        reason,
+        ...(decision === 'continue' && { requirement: 'Bash, Git and desktop status' }),
+      }),
+    )
   }
   if (i === 3) {
     assert(body.tools.some((t) => t.function.name === 'computer'))
@@ -40,7 +47,7 @@ function reply(i, body, res, board) {
         'set -eu\ntest -n "$BASH_VERSION"\ntest -f "$KEA_UI/API.md"\ngit --version\nprintf "Bash is ready" ',
     })
   }
-  if (i === 4 || i === 6) return check('approve', 'Relevant local status check.')
+  if (i === 4) return check('approve', 'Relevant local status check.')
   if (i === 5) {
     const result = JSON.parse(body.messages.at(-1).content)
     assert.equal(result.exitCode, 0)
@@ -48,7 +55,7 @@ function reply(i, body, res, board) {
     assert.match(result.stdout, /Bash is ready/)
     return command('computer', { action: 'status' })
   }
-  if (i === 7) {
+  if (i === 6) {
     const status = JSON.parse(body.messages.at(-1).content)
     assert.equal(status.backend, process.platform === 'win32' ? 'Windows' : 'macOS')
     assert(!status.jpeg)
@@ -56,25 +63,25 @@ function reply(i, body, res, board) {
     assert(Number.isFinite(status.elapsedMs))
     return answer(res, 'System status checked.')
   }
-  if (i === 8) return check('continue', 'Summarize the test result.')
-  if (i === 9) return answer(res, 'Bash and Git verified.')
-  if (i === 10) return check('complete', 'Local tools have been verified.')
-  if (i === 11) {
+  if (i === 7) return check('continue', 'Summarize the test result.')
+  if (i === 8) return answer(res, 'Bash and Git verified.')
+  if (i === 9) return check('complete', 'Local tools have been verified.')
+  if (i === 10) {
     const tool = body.tools.find((item) => item.function.name === 'computer')
     assert(tool.function.parameters.properties.action.enum.includes('browse'))
     return command('computer', { action: 'browse', value: board })
   }
-  if (i === 12 || i === 14) {
+  if (i === 11 || i === 13) {
     const record = JSON.parse(body.messages[1].content)
     const plan = JSON.parse(record.proposal.function.arguments)
-    if (i === 14) {
+    if (i === 13) {
       assert.equal(plan.action, 'batch')
       assert.equal(plan.steps.length, 3)
       assert.equal(plan.capture, true)
     }
     return check('approve', 'Authorized sample form.')
   }
-  if (i === 13) {
+  if (i === 12) {
     const page = JSON.parse(body.messages.at(-1).content)
     assert.equal(page.window, 'web')
     assert.equal(page.controls.length, 3)
@@ -91,7 +98,7 @@ function reply(i, body, res, board) {
       ],
     })
   }
-  if (i === 15) {
+  if (i === 14) {
     const picture = body.messages.at(-1).content.at(-1).image_url.url
     assert(picture.startsWith('data:image/jpeg;base64,/9j/'))
     const result = JSON.parse(body.messages.at(-2).content)
@@ -100,7 +107,7 @@ function reply(i, body, res, board) {
     assert.match(result.text, /Confirmed once/)
     return answer(res, 'Form confirmed once.')
   }
-  if (i === 16) return check('complete', 'The three actions were verified.')
+  if (i === 15) return check('complete', 'The three actions were verified.')
   assert(!body.tools)
   assert.equal(body.messages.length, 1)
   answer(res, 'Intentional miss for a local diagnostic.')
@@ -231,14 +238,16 @@ async function ui({ start, user, api, key, calls, discovery }) {
       )
       throw error
     }
-    assert.equal(calls(), 10)
+    assert.equal(calls(), 9)
     await capture(view, 'desktop-persistent')
-    console.log('Local Bash, Git, desktop status, per-tool approvals and Persistent checks OK.')
+    console.log(
+      'Local Bash, Git, desktop status, local and model approvals and Persistent checks OK.',
+    )
     await frame.locator('#input:enabled').fill('Fill and verify the local sample form once.')
     await frame.locator('#input').press('Enter')
     await frame.getByText('Form confirmed once.', { exact: true }).waitFor({ timeout: 30000 })
     await frame.locator('#conversation').getByText('Goal checked', { exact: true }).nth(1).waitFor()
-    assert.equal(calls(), 16)
+    assert.equal(calls(), 15)
     const sequence = frame.locator('summary').filter({ hasText: 'fill → click → press' })
     await sequence.waitFor()
     assert.match(await sequence.innerText(), /3 steps · [\d,]+ ms/)
@@ -259,7 +268,7 @@ async function ui({ start, user, api, key, calls, discovery }) {
     await frame.getByText('Welcome back.', { exact: true }).waitFor()
     await frame.locator('#access[data-mode="sandbox"]').waitFor()
     assert.equal(await frame.locator('#input').inputValue(), 'A draft to recover')
-    assert.equal(calls(), 16)
+    assert.equal(calls(), 15)
     console.log(
       'Recovered from an unexpected service exit without restoring privileges or running tools.',
     )
@@ -274,10 +283,10 @@ async function ui({ start, user, api, key, calls, discovery }) {
     await next.locator('#seed').fill('installed-probe')
     await next.locator('#reasoning').click()
     await next.locator('#reports .review').waitFor({ timeout: 45000 })
-    assert.equal(calls(), 22)
+    assert.equal(calls(), 21)
     await next.locator('#fingerprint').click()
     await next.locator('#reports .inconclusive').waitFor({ timeout: 45000 })
-    assert.equal(calls(), 25)
+    assert.equal(calls(), 24)
     await frame.locator('#model[title*="paused"]').waitFor()
     await capture(next, 'desktop-checks')
     console.log(
@@ -312,7 +321,7 @@ async function ui({ start, user, api, key, calls, discovery }) {
     await frame.locator('.chat[data-id="default"] .chat-link').click()
     await frame.getByText('Welcome back.', { exact: true }).waitFor()
     assert.equal(await frame.locator('#input').inputValue(), 'A draft to recover')
-    assert.equal(calls(), 25)
+    assert.equal(calls(), 24)
     await view.frameLocator('iframe').locator('#access[data-mode="sandbox"]').waitFor()
     console.log('Relaunch preserved the conversation without replay.')
   } finally {

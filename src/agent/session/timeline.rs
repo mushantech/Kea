@@ -40,7 +40,7 @@ pub(super) fn path(entries: &[Value]) -> Result<Vec<usize>> {
 
 fn matches_exchange(entry: &Value, request: &str, answer: &str) -> bool {
     entry["status"] == "answered"
-        && entry["request"] == request
+        && crate::agent::effective_request(entry).is_ok_and(|saved| saved == request)
         && entry["answer"].as_str().is_some_and(|saved| {
             answer.strip_prefix(saved).is_some_and(|tail| {
                 tail.is_empty() || tail.starts_with("\nRecorded tool outcomes: ")
@@ -131,7 +131,7 @@ fn replay(entries: &[Value]) -> Result<Option<Vec<Memory>>> {
             let e = index.get(id).ok_or(STORAGE)?;
             memory.push(Memory::Exchange {
                 source: Some(id.to_owned()),
-                request: e["request"].as_str().ok_or(STORAGE)?.to_owned(),
+                request: crate::agent::effective_request(e)?,
                 answer: format!(
                     "{}{}",
                     e["answer"].as_str().ok_or(STORAGE)?,

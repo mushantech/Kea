@@ -98,7 +98,7 @@ fn materialize(state: &State, items: Vec<Item>, config: &Config) -> Result<Vec<M
                     .find(|e| e["id"] == source && e["status"] == "answered")
                     .ok_or(INVALID)?;
                 Memory::Exchange {
-                    request: entry["request"].as_str().ok_or(INVALID)?.into(),
+                    request: crate::agent::effective_request(entry)?,
                     answer: entry["answer"].as_str().ok_or(INVALID)?.into(),
                     source: Some(source),
                 }

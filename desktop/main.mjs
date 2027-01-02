@@ -275,7 +275,8 @@ async function bootstrap() {
       {
         label: 'View',
         submenu: [
-          { role: 'reload' },
+          { role: 'reload', accelerator: 'CmdOrCtrl+R' },
+          { role: 'forceReload', accelerator: 'CmdOrCtrl+Shift+R' },
           { role: 'resetZoom' },
           { role: 'zoomIn' },
           { role: 'zoomOut' },

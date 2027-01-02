@@ -30,9 +30,24 @@ const priceOrigin = {
 const estimates = new Map()
 const estimatedTotal = document.getElementById('estimatedTotal')
 let currentRates, windowSource, maxOutput, planRates
+function reviewSummary(data) {
+  if (!data || !(data.localChecks || data.permissionReviews || data.goalChecks)) return []
+  const line = (count, label, tokens) =>
+    count +
+    ' ' +
+    label +
+    (count === 1 ? '' : 's') +
+    (count && Number.isFinite(tokens) ? ' (' + tokens.toLocaleString() + ' tokens)' : '')
+  return [
+    ...(data.localChecks ? [line(data.localChecks, 'local check', 0)] : []),
+    line(data.permissionReviews, 'permission review', data.permissionTokens),
+    ...(data.goalChecks ? [line(data.goalChecks, 'goal check', data.goalTokens)] : []),
+  ]
+}
 function receipt(node, id, data) {
   if (!id) return
   estimates.set(id, data)
+  const checks = reviewSummary(data)
   if (Number.isFinite(data?.usd)) {
     const tag = document.createElement('small')
     tag.className = 'reply-cost'
@@ -40,6 +55,7 @@ function receipt(node, id, data) {
     tag.title = [
       (priceOrigin[data.source] || 'Reference') + ' estimate',
       data.requests + ' completed calls',
+      ...checks,
       ...(data.interrupted ? [data.interrupted + ' interrupted calls excluded'] : []),
       data.inputTokens.toLocaleString() + ' input',
       data.outputTokens.toLocaleString() + ' output',
@@ -47,6 +63,17 @@ function receipt(node, id, data) {
       data.cacheWriteTokens.toLocaleString() + ' cache writes',
     ].join(' · ')
     node.append(tag)
+  } else if (checks.length) {
+    const indicator = document.createElement('small')
+    const count = data.permissionReviews || data.localChecks || data.goalChecks
+    const label = data.permissionReviews
+      ? 'permission review'
+      : data.localChecks
+        ? 'local check'
+        : 'goal check'
+    indicator.textContent = count + ' ' + label + (count === 1 ? '' : 's')
+    indicator.title = checks.join(' · ')
+    node.append(indicator)
   }
 }
 function showCosts() {
@@ -70,6 +97,11 @@ function showCosts() {
   if (all.some((x) => x?.reported < x?.requests)) info.push('Some calls did not report usage.')
   if (all.some((x) => x?.usd == null && x?.source && x.reported === x.requests))
     info.push('Some cache rates or usage details are missing.')
+  const totals = {}
+  for (const key of ['localChecks', 'permissionReviews', 'goalChecks'])
+    totals[key] = all.reduce((sum, turn) => sum + (turn?.[key] || 0), 0)
+  const checks = reviewSummary(totals)
+  if (checks.length) info.push(checks.join(' · ') + '.')
   document.getElementById('estimateNote').textContent = info.join(' ')
   const rates = document.getElementById('activeRates')
   const facts = []

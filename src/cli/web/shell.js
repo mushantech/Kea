@@ -60,6 +60,10 @@ const state = {
 const drafts = new Map()
 const revisions = new Map()
 const queues = new Map()
+// A delayed send can outlive browser user activation. Only exact queued
+// messages authorized in this frame and mode may be sent after that point.
+// Grants never enter workspace storage or survive a reconnect.
+const queuedSends = new Map()
 function savedQueue() {
   if (!queues.has(session)) {
     const items = state.read('queue:' + session)
@@ -67,7 +71,7 @@ function savedQueue() {
   }
   return queues.get(session)
 }
-function saveQueue(items) {
+function saveQueue(items, fromUser = false) {
   if (!Array.isArray(items)) return
   const queue = []
   const ids = new Set()
@@ -84,6 +88,10 @@ function saveQueue(items) {
     ids.add(item.id)
     queue.push({ id: item.id, text: item.text, pauseAfter: item.pauseAfter === true })
   }
+  for (const [id, text] of queuedSends)
+    if (!queue.some((item) => item.id === id && item.text === text)) queuedSends.delete(id)
+  if (fromUser && connected && navigator.userActivation.isActive)
+    for (const item of queue) queuedSends.set(item.id, item.text)
   queues.set(session, queue)
   state.write('queue:' + session, queue.length ? queue : null)
 }
@@ -126,6 +134,37 @@ function notify(message) {
   $('notice').hidden = !message
   $('notice').textContent = message
   if (message) timer = setTimeout(() => notify(''), 6500)
+}
+// Re-evaluate the page source on reload. A previously bundled workspace
+// may have acquired its first personal edit while this chat was running.
+const initialRevision = root.dataset.revision
+let latestRevision = initialRevision,
+  dismissedRevision,
+  inspecting = false
+async function checkInterface() {
+  if (!initialRevision || inspecting || document.hidden) return
+  inspecting = true
+  try {
+    const response = await api('interface', null, AbortSignal.timeout(5000))
+    const { revision } = await response.json()
+    if (!revision) return
+    latestRevision = revision
+    $('update').hidden = revision === initialRevision || revision === dismissedRevision
+  } catch {
+    // This optional check must never interrupt streaming or submit a request.
+  } finally {
+    inspecting = false
+  }
+}
+$('later').onclick = () => {
+  dismissedRevision = latestRevision
+  $('update').hidden = true
+}
+$('refresh').onclick = () => location.reload()
+if (initialRevision) {
+  setInterval(checkInterface, 4000)
+  addEventListener('focus', checkInterface)
+  document.addEventListener('visibilitychange', checkInterface)
 }
 function waitForConnection(delay, signal) {
   return new Promise((resolve) => {
@@ -174,7 +213,7 @@ async function api(path, body, signal) {
   // A reconnect cannot create another request or change its permissions.
   const retryable =
     path === 'action/' + session &&
-    ['send', 'revise', 'resume'].includes(body?.kind) &&
+    ['send', 'steer', 'revise', 'resume'].includes(body?.kind) &&
     /^[a-f0-9]{32}$/.test(body.id)
   const original = { session, port, settings: JSON.stringify(current) }
   const checking = 'Checking whether your message reached Kea…'
@@ -211,13 +250,24 @@ async function api(path, body, signal) {
 }
 const post = (message) => port?.postMessage(message)
 function accept(event) {
+  if (event.kind === 'completed' || event.kind === 'error') checkInterface()
   if (event.kind === 'settings' || event.kind === 'snapshot') {
+    queuedSends.clear()
     for (const key of ['session', 'model', 'access', 'effort', 'work', 'channelId'])
       current[key] = event[key]
     if (event.kind === 'snapshot') {
       connected = true
       active = event.active
-      if (draft.id && event.history.some((e) => e.id === draft.id)) save({})
+      if (
+        draft.id &&
+        event.history.some(
+          (e) =>
+            (e.id === draft.id &&
+              (e.status !== 'running' || e.events?.some((v) => v.kind === 'session'))) ||
+            e.events?.some((v) => v.kind === 'steer' && v.id === draft.id),
+        )
+      )
+        save({})
       event.draft = draft.text || ''
       // A lost stream may hide the start receipt. Match by ID, never by text.
       const ids = new Set(event.history.map((entry) => entry.id))
@@ -238,14 +288,17 @@ function accept(event) {
       notify(initialNotice || '')
       initialNotice = ''
     }
+  } else if (event.kind === 'steer') {
+    if (draft.id === event.id) save({})
   } else if (event.kind === 'session') {
+    if (draft.id === active) save({})
     if (active && editDraft()?.operation === active) saveEdit(null)
   } else if (event.kind === 'start') {
     active = event.id
-    if (draft.id === event.id) save({})
     if (savedQueue().some((item) => item.id === event.id))
       saveQueue(savedQueue().filter((item) => item.id !== event.id))
   } else if (event.kind === 'completed' || event.kind === 'error') {
+    if (event.preflight) initialNotice = event.message
     active = null
   }
   if (
@@ -308,23 +361,13 @@ function reconnect() {
   connection = new AbortController()
   follow(connection.signal)
 }
-function authorize(text) {
+function authorize(steering = false, queued = false) {
   if (!connected) throw Error('Reconnect before sending.')
-  if (active) throw Error('A task is running. Your draft is saved.')
-  if (source !== 'builtin') {
-    if (!navigator.userActivation.isActive) throw Error('Send from the chat input.')
-    if (
-      ['full', 'approve'].includes(current.access) &&
-      !confirm(
-        (current.access === 'full'
-          ? 'Run this request with full access?'
-          : 'Run this request with automatic approval review?') +
-          '\n\n' +
-          text,
-      )
-    )
-      throw Error('Request cancelled. Your draft is saved.')
-  }
+  if (!steering && active) throw Error('A task is running. Your draft is saved.')
+  // Access is granted once by the trusted host when the user changes mode.
+  // An editable page still cannot silently submit from a timer on page load.
+  if (source !== 'builtin' && !queued && !navigator.userActivation.isActive)
+    throw Error('Send from the chat input.')
 }
 async function act(message) {
   if (!message || typeof message !== 'object') return
@@ -336,14 +379,14 @@ async function act(message) {
     $('recovery').hidden = false
     return
   }
-  if (message.kind === 'queue') return saveQueue(message.items)
+  if (message.kind === 'queue') return saveQueue(message.items, true)
   if (message.kind === 'editDraft') return saveEdit(message.value)
   if (message.kind === 'preference') return sidebar.preference(message.key, message.value)
   if (message.kind === 'draft' && typeof message.text === 'string') {
     if (message.text !== draft.text) save({ text: message.text })
     return
   }
-  if (!['send', 'stop'].includes(message.kind)) return
+  if (!['send', 'steer', 'stop'].includes(message.kind)) return
   try {
     if (!connected) throw Error('Reconnect before sending.')
     if (message.kind === 'stop') {
@@ -357,12 +400,17 @@ async function act(message) {
       !/^[0-9a-f]{32}$/.test(message.id)
     )
       throw Error('Enter a message first.')
-    authorize(message.text)
+    const steering = message.kind === 'steer'
+    authorize(steering, !steering && queuedSends.get(message.id) === message.text)
+    queuedSends.delete(message.id)
+    if (steering && (!active || active !== message.target))
+      throw Error('This reply has ended. Send your draft as a new message.')
     // Sending a follow-up must never replace a separate composer draft.
     if (!savedQueue().some((item) => item.id === message.id && item.text === message.text))
       save({ text: message.text, id: message.id })
     await api('action/' + target, {
-      kind: 'send',
+      kind: message.kind,
+      ...(steering && { target: active }),
       id: message.id,
       text: message.text,
       access: current.access,
@@ -382,6 +430,7 @@ addEventListener('message', (event) => {
     !event.ports[0]
   )
     return
+  queuedSends.clear()
   port?.close()
   const channel = event.ports[0]
   port = channel
@@ -397,6 +446,7 @@ function select(id, carry = false) {
   const move = carry && !draft.id && !active && draft.text && !draftOf(id).text ? draft.text : ''
   if (move) save({})
   connection?.abort()
+  queuedSends.clear()
   port?.close()
   port = null
   active = null

@@ -34,7 +34,7 @@ function controls() {
   $('stop').hidden = !active
   $('stop').disabled = !connected
   $('progress').hidden = !active
-  input.placeholder = active ? 'Draft a follow-up…' : 'Message Kea…'
+  input.placeholder = active ? 'Steer this reply…' : 'Message Kea…'
   input.style.height = 'auto'
   input.style.height = input.scrollHeight + 3 + 'px'
 }
@@ -205,10 +205,9 @@ function tool(event) {
     sessions: 'Sessions',
   }
   summary.append(state, element('b', names[event.name] || event.name))
+  if (event.approval === 'local') summary.title = 'Approved by local Rust rules · no review request'
   if (event.scope) summary.append(element('span', event.scope))
-  const script = Array.isArray(event.steps)
-    ? event.steps.join(' → ')
-    : event.script || event.action
+  const script = Array.isArray(event.steps) ? event.steps.join(' → ') : event.script || event.action
   if (event.name === 'computer' && event.target)
     summary.append(element('span', event.target === 'web' ? 'Web' : 'Window', 'tool-target'))
   if (script) summary.append(element('code', script.split('\n')[0]))
@@ -228,9 +227,9 @@ function result(event) {
   if (event.name === 'computer' && Number.isFinite(event.output?.elapsedMs)) {
     const { elapsedMs, completed } = event.output
     const count = completed > 0 ? completed + (completed === 1 ? ' step · ' : ' steps · ') : ''
-    item.widget.querySelector('summary').append(
-      element('span', count + elapsedMs.toLocaleString() + ' ms', 'tool-time'),
-    )
+    item.widget
+      .querySelector('summary')
+      .append(element('span', count + elapsedMs.toLocaleString() + ' ms', 'tool-time'))
   }
   item.widget.append(element('pre', output(event.output)))
   item.widget.open = !event.ok
@@ -248,8 +247,12 @@ function finish(event, replay) {
   }
   tools.clear()
   if (event.kind === 'error') {
+    for (const item of current.querySelectorAll('.steer[data-pending]')) {
+      item.title = 'Interrupted before the next step'
+      item.dataset.pending = 'interrupted'
+    }
     current.append(element('div', event.message, 'error'))
-    if (!replay && !input.value && !redirecting && !current.dataset.work) {
+    if (!replay && !input.value && !current.dataset.work) {
       input.value = current.querySelector('.user').textContent
       kea.draft(input.value)
     }
@@ -260,7 +263,7 @@ function finish(event, replay) {
   }
   if (
     current.dataset.work &&
-    (event.kind === 'error' || ['blocked', 'unverified'].includes(event.outcome))
+    (event.kind === 'error' || ['blocked', 'paused', 'unverified'].includes(event.outcome))
   ) {
     const from = current.dataset.id
     const resume = element('button', 'Resume work', 'resume-work')
@@ -296,6 +299,30 @@ function eventBody(e, replay = false) {
     case 'summary':
       append(e)
       break
+    case 'steer': {
+      const bubble = element('div', e.text, 'user steer')
+      bubble.dataset.operation = e.id
+      if (e.pending) bubble.dataset.pending = 'true'
+      bubble.title = e.pending ? 'Waiting for the next step' : 'Added to this request'
+      current.append(bubble)
+      if (!replay && pending?.id === e.id) {
+        if (input.value === pending.text) input.value = ''
+        pending = null
+        controls()
+      }
+      break
+    }
+    case 'steered': {
+      const bubble = current.querySelector('.steer[data-operation="' + CSS.escape(e.id) + '"]')
+      if (bubble) {
+        delete bubble.dataset.pending
+        bubble.title = 'Added to this request'
+      }
+      break
+    }
+    case 'projectWait':
+      phase('Waiting for another tool in this folder')
+      break
     case 'session':
       if (e.partialContext)
         current.append(
@@ -316,7 +343,13 @@ function eventBody(e, replay = false) {
       result(e)
       break
     case 'review':
-      phase(e.purpose === 'permission' ? 'Reviewing ' + e.name : 'Checking the goal')
+      phase(
+        e.purpose === 'permission'
+          ? e.fallback
+            ? 'Reviewer unavailable · checking with ' + e.model
+            : 'Reviewing ' + e.name + (e.model ? ' · ' + e.model : '')
+          : 'Checking the goal',
+      )
       break
     case 'retry':
       interruptedStream(e)
@@ -326,17 +359,22 @@ function eventBody(e, replay = false) {
       break
     case 'approval':
     case 'checkpoint': {
+      // Quiet local approvals stay in the journal and beside their tool.
+      if (e.kind === 'approval' && e.source === 'local' && e.allowed) break
       const title =
         e.kind === 'approval'
-          ? (e.allowed ? 'Approved' : 'Denied') + ' · ' + e.name
+          ? (e.allowed ? 'Approved' : 'Denied') +
+            ' · ' +
+            (e.model || (e.source === 'local' ? 'Local rules' : e.name))
           : {
               complete: 'Goal checked',
               continue: 'Continuing',
-              blocked: 'Blocked',
+              blocked: 'Needs input',
+              paused: 'Paused',
               unverified: 'Unverified',
             }[e.decision] || 'Progress'
       const note = element('div', null, 'work-note')
-      if (e.allowed === false || ['blocked', 'unverified'].includes(e.decision))
+      if (e.allowed === false || ['blocked', 'paused', 'unverified'].includes(e.decision))
         note.classList.add('warning')
       note.append(element('strong', title), element('span', e.reason))
       current.append(note)
@@ -380,7 +418,13 @@ function snapshot(e) {
   resetMetrics(e)
   connected = !e.preview
   active = e.active
-  const acknowledged = pending && e.history.some((item) => item.id === pending.id)
+  const acknowledged =
+    pending &&
+    e.history.some(
+      (item) =>
+        item.id === pending.id ||
+        item.events?.some((v) => v.kind === 'steer' && v.id === pending.id),
+    )
   if (!input.value || (acknowledged && input.value === pending.text)) input.value = e.draft || ''
   pending = null
   started = active ? Date.now() : 0
@@ -477,7 +521,7 @@ input.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault()
-    if (!pending) $(active ? 'enqueue' : 'send').click()
+    if (!pending) $(active ? 'steer' : 'send').click()
   }
   if (e.key === 'Escape' && active) $('stop').click()
 })

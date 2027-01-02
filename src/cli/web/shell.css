@@ -14,6 +14,7 @@ iframe {
   height: 100dvh;
   color-scheme: normal;
 }
+#update,
 #notice,
 #recovery {
   position: fixed;
@@ -34,4 +35,34 @@ iframe {
   left: auto;
   right: 12px;
   transform: none;
+}
+
+#update:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  left: auto;
+  right: 16px;
+  transform: none;
+  padding: 9px 10px 9px 15px;
+}
+#notice:not([hidden]) ~ #update {
+  top: 132px;
+}
+#update button {
+  background: transparent;
+  border: none;
+  padding: 6px 9px;
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+#update #refresh {
+  background: CanvasText;
+  color: Canvas;
+  font-weight: 550;
+}
+#update button:hover {
+  opacity: 0.76;
 }

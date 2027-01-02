@@ -36,6 +36,12 @@ const TEMPORARY: Problem = Problem(
     "The model service is temporarily unavailable. Check the channel and try again.",
 );
 const LIMIT: u32 = 5;
+pub(super) fn unavailable(err: Problem) -> bool {
+    matches!(
+        err,
+        RATE_LIMIT | PLAN_MODEL | TEMPORARY | crate::error::LARGE
+    )
+}
 
 #[derive(Default)]
 pub struct Recovery(Mutex<Option<(String, oneshot::Sender<()>)>>);

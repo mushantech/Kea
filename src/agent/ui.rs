@@ -101,6 +101,44 @@ pub fn is_builtin(root: &Path) -> bool {
     })
 }
 
+/// A local change detector, not a trust signal. Ignore version control and
+/// dependency trees and never open or return the contents of personal files.
+pub fn revision(root: &Path) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut dirs = vec![root.to_owned()];
+    let mut stamps = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.as_encoded_bytes().starts_with(b".") || name == "node_modules" {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            #[cfg(windows)]
+            if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+                continue;
+            }
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else if meta.is_file() && name != "API.md" {
+                stamps.push((entry.path(), meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+    stamps.sort_unstable();
+    let mut hash = DefaultHasher::new();
+    stamps.hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
 pub fn builtin(name: &str) -> Result<&'static str> {
     FILES
         .iter()

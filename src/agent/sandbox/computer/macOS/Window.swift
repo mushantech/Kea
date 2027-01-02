@@ -126,11 +126,25 @@ struct DesktopWindow {
     }
 }
 
+// A locked desktop can still list windows and report granted permissions.
+// Never dispatch input there or recommend changing an existing permission.
+func desktopLocked() -> Bool {
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    return session?["CGSSessionScreenIsLocked"] as? Bool == true
+        || session?["kCGSSessionOnConsoleKey"] as? Bool == false
+}
+
+func requireDesktop() throws {
+    if desktopLocked() {
+        throw Failure("The Mac is locked. Unlock it and observe the target window again before continuing.")
+    }
+}
+
 func status() -> Object {
     let size = CGDisplayBounds(CGMainDisplayID()).size
     return [
         "backend": "macOS", "width": Int(size.width), "height": Int(size.height),
         "input": CGPreflightPostEventAccess(), "accessibility": AXIsProcessTrusted(),
-        "screen": CGPreflightScreenCaptureAccess(),
+        "screen": CGPreflightScreenCaptureAccess(), "locked": desktopLocked(),
     ]
 }

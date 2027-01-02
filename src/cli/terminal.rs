@@ -108,6 +108,7 @@ pub(super) async fn request(agent: &Agent, goal: &str, as_json: bool) -> Result<
                 event["limit"],
                 event["seconds"]
             ),
+            Some("approval") if event["source"] == "local" && event["allowed"] == true => (),
             Some("approval" | "checkpoint") => eprintln!(
                 "[{}]",
                 printable(event["reason"].as_str().unwrap_or_default())

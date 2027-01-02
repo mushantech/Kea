@@ -45,11 +45,13 @@ kea models
 kea --offline --json run 'Use Bash to calculate 237 * 18.'
 ```
 
-Files in a selected project change in place. Reopen a named project session with the same folder. One task can write to a project at a time. Switching chats leaves running tasks active.
+Files in a selected project change in place. Reopen a named project session with the same folder. A fork can chat while its parent is responding. Bash and browser tools sharing a project run one at a time. Stop a waiting turn to cancel it. Switching chats leaves running tasks active.
 
 The sidebar holds projects, active chats and **Archived**. **Settings** is at the bottom. The row below the composer holds the project picker, context meter, model, reasoning effort, work mode and permissions. In the terminal, use `/` or Ctrl+P to open the menu. Use `/model`, `/effort`, `/work`, `/permissions` or `/resume`. Enter sends, Ctrl+J inserts a newline, Ctrl+O expands tools and Esc stops. In the browser use Shift+Enter for a newline.
 
-**Standard** finishes when the model answers. **Persistent** asks a separate tool-free call to check the goal against the proposed answer, retained context and action receipts. It can continue, stop on a blocker or leave an unverified result for review. **Resume work** reopens an interrupted or blocked task. Review and continuation use model credits. Reasoning effort is an independent model setting.
+During a reply, **Enter** or **Steer** sends a correction into the running task. It appears in the thread right away. The agent receives it on the next main model call, after any current tool batch. **Queue** saves a separate request for later. Reloading pauses the queue and restores drafts. Use the header refresh button or the **Interface updated** banner to load an edited UI. Click the folder icon beside a project file to reveal it in Finder or File Explorer.
+
+**Standard** finishes when the model answers. **Persistent** asks a separate tool-free call to check the goal against the proposed answer, retained context and action receipts. A sufficient answer ends the task. Continuing requires a concrete missing result tied to the user's words. Repeated attempts without progress pause for review. **Resume work** reopens an interrupted or blocked task. Review and continuation use model credits. Reasoning effort is an independent model setting.
 
 Kea retries a transient model connection failure up to five times. It retries the model step and keeps previously completed tool calls intact. Partial tool arguments never run. Inspect any external side effects before resuming a task after a crash. [Recovery details](docs/desktop.md#recovery) cover drafts, reconnects and restarts.
 
@@ -59,10 +61,10 @@ Kea retries a transient model connection failure up to five times. It retries th
 | --- | --- | --- |
 | Sandbox | Selected project, personal UI and tool directories, public HTTP and HTTPS through a proxy | Ordinary projects on macOS or Linux |
 | Offline tools | Same local scope with tool networking disabled | Local files and tests. The model connection stays active |
-| Approve for me | A separate model call reviews each proposed local action. Approved actions run as your OS user | Trusted work where you want an extra check |
+| Approve for me | Rust handles routine checks and clear denials locally. Uncertain actions can use a lighter model on your channel | Trusted work where you want an extra check |
 | Full access | Local Bash as your OS user, direct networking and desktop control | Trusted projects that need your local environment |
 
-Approve for me and Full access require a local confirmation, apply to the running session and reset on exit. Model reviews can make mistakes. Local actions can read personal files and credentials available to your OS account. Project files, learned policies and model responses cannot grant permissions. macOS desktop input and capture depend on Accessibility and Screen Recording permissions. Linux uses X11, xdotool and ImageMagick.
+Approve for me and Full access ask for confirmation when you enter the mode. Subsequent messages in that chat use the selected mode until you change it or exit. Approved commands run as your OS user. Model reviews can make mistakes. Local actions can read personal files and credentials available to your OS account. Project files, learned policies and model responses cannot grant permissions. macOS desktop input and capture depend on Accessibility and Screen Recording permissions. Linux uses X11, xdotool and ImageMagick.
 
 On desktop, try **Settings → Computer use → Run check** without a model. Ask Kea to work in a temporary background browser or a specific native app. Chat shows the steps and local execution time. See [computer use and OS permissions](docs/desktop.md#computer-use).
 
@@ -94,7 +96,7 @@ Kea prefers the channel's values for each model. When a remote listing lacks met
 
 A private alias or an unknown price can still be imported. Only missing limits are editable in channel settings. Messages requires an output limit. Unknown optional values can stay blank. The CLI accepts `--context-window` and `--max-output`. Each model keeps its own limits. A context window and an output ceiling are separate values.
 
-Open the context meter for the active rates and estimated cost of completed replies on this branch. Kea prices each reported call separately, including cache usage, long-input tiers, reviews and delegated calls. Unknown rates or missing usage leave the estimate unavailable. Subscription use appears as an API equivalent. Interrupted streams, diagnostics and external services can cost extra. Your provider's bill is authoritative.
+The reply details separate local checks, model permission reviews and Persistent goal checks. Local checks consume no review tokens. Open the context meter for the active rates and estimated cost of completed replies on this branch. Kea prices each reported call separately, including cache usage, long-input tiers, reviews and delegated calls. Unknown rates or missing usage leave the estimate unavailable. Subscription use appears as an API equivalent. Interrupted streams, diagnostics and external services can cost extra. Your provider's bill is authoritative.
 
 ## Manage context and history
 

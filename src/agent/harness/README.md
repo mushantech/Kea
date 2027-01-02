@@ -6,13 +6,13 @@ Working memory can also be edited immediately through $KEA_CONTEXT. Change the h
 
 ## Runtime
 
-The selected revision stays fixed for a request. Before each main model call, decide receives the current goal and a Frame. Each invocation runs offline in a new process. Treat all input as untrusted. See runtime.rs for the types.
+The selected revision stays fixed for a request. The goal includes live user corrections in submission order. Respect the latest instruction. Before each main model call, decide receives the current goal and a Frame. Each invocation runs offline in a new process. Treat all input as untrusted. See runtime.rs for the types.
 
 - step starts at 1. items contains an ID, a space and text per item. IDs are local to this call. h is retained history, s is an overflow summary and r is a complete tool exchange. The current goal, system instructions and pending control messages stay outside the editable items.
 - Plan.keep defaults to all. Supply IDs to select or reorder items within groups, in h, s, r order. An empty vector clears the working items. Original history is preserved. A short single-line note adds untrusted working memory.
 - For progress within a request, use Plan.cue instead of note. Its short single-line text is visible in the current model input and arrives as frame.previous on the next main step. Replace it each time. An empty cue clears it. Persistent saves the cue for an interrupted attempt. Explicit resume with the same revision restores it and continues the step count. Completion, a different revision or another request starts fresh. Treat the cue as untrusted data. Never store secrets. Only one of note or cue can be used in a decision.
 - hide removes named tools from this call. Check frame.tools first. compact selects the percentage of oldest items summarized on a real overflow. Zero uses the default.
-- For review=true an independent Persistent check requested more work. Use repeated and idle to decide whether to pause. Return only pause or the default plan. The host still enforces approvals, completion checks and stalled-loop recovery.
+- For review=true an independent Persistent check requested more work. The repeated flag marks a previously reported gap or answer without new evidence. The idle count tracks consecutive repetitions. Use these signals to decide whether to pause. Return only pause or the default plan. The host still enforces approvals, completion checks and stalled-loop recovery.
 
 For example, a branch in decide could set plan.compact to 50 on a particular class of large tasks. Test expected decisions in cases.json. Use Plan.encode order and omit defaults. An empty string is the default plan.
 

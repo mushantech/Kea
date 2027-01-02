@@ -48,9 +48,7 @@ impl Access {
             }
             Self::Sandbox => "Project files and personal UI. Public web via proxy.",
             Self::Offline => "Project files and personal UI. Only model requests go online.",
-            Self::Approve => {
-                "Local user access. A separate model call reviews each tool. Errors are possible."
-            }
+            Self::Approve => "Local checks first. Complex actions can use a paid model review.",
             Self::Full => {
                 "Run as you. Local files, direct network and desktop. Tool results and requested screenshots go to your provider."
             }
@@ -60,6 +58,7 @@ impl Access {
 struct Active {
     id: String,
     recovery: Arc<agent::Recovery>,
+    steering: Arc<agent::Steering>,
     cancel: Option<oneshot::Sender<()>>,
     working: Option<Arc<Value>>,
     suffix: Option<Vec<Value>>,
@@ -272,6 +271,45 @@ impl Live {
     pub fn start(&self, id: String, request: String, expected: Access) -> Result<()> {
         self.submit(id, request, expected, None, None)
     }
+    pub fn steer(&self, target: &str, id: &str, text: &str, access: Access) -> Result<()> {
+        let mut s = self.state();
+        // A lost acknowledgement may be retried after the task has ended.
+        // Only an identical operation on the original task is a receipt.
+        if let Some(entry) = s.history.iter().rev().find(|e| e["id"] == target)
+            && let Some(event) = entry["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|e| e["kind"] == "steer" && e["id"] == id)
+        {
+            return if event["text"] == text {
+                Ok(())
+            } else {
+                Err(INVALID)
+            };
+        }
+        if s.closed || s.access != access || id == target {
+            return Err(INVALID);
+        }
+        let active = s
+            .active
+            .as_ref()
+            .filter(|a| a.id == target && a.cancel.is_some())
+            .ok_or(Problem(
+                reqwest::StatusCode::CONFLICT,
+                "This reply has ended. Send your draft as a new message.",
+            ))?;
+        Config::load(self.profile())?.check_prompt(text)?;
+        let entry = s.history.last().ok_or(INVALID)?;
+        let bytes = entry["request"].as_str().ok_or(INVALID)?.len();
+        let event = active.steering.submit(id, text, bytes)?;
+        s.history.last_mut().ok_or(INVALID)?["events"]
+            .as_array_mut()
+            .ok_or(STORAGE)?
+            .push(event.clone());
+        self.emit(event);
+        Ok(())
+    }
     pub fn resume(&self, id: String, from: String, expected: Access) -> Result<()> {
         let goal = {
             let s = self.state();
@@ -289,12 +327,12 @@ impl Live {
                 || !matches!(entry["status"].as_str(), Some("failed" | "interrupted"))
                     && !matches!(
                         entry["stats"]["outcome"].as_str(),
-                        Some("blocked" | "unverified")
+                        Some("blocked" | "paused" | "unverified")
                     )
             {
                 return Err(agent::STALE);
             }
-            entry["request"].as_str().ok_or(INVALID)?.to_owned()
+            agent::effective_request(entry)?
         };
         self.submit(id, goal, expected, None, Some(from))
     }
@@ -381,9 +419,11 @@ impl Live {
         };
         let (stop, mut stopped) = oneshot::channel();
         options.recovery = Arc::default();
+        options.steering = Arc::default();
         s.active = Some(Active {
             id: id.clone(),
             recovery: options.recovery.clone(),
+            steering: options.steering.clone(),
             cancel: Some(stop),
             working: None,
             suffix,
@@ -464,6 +504,19 @@ impl Live {
             entry["partialContext"] = json!(true);
         }
         match event["kind"].as_str() {
+            Some("steer") => {
+                if let Some(item) = entry["events"].as_array_mut().and_then(|events| {
+                    events
+                        .iter_mut()
+                        .find(|e| e["kind"] == "steer" && e["id"] == event["id"])
+                }) {
+                    *item = event.clone();
+                    if event["pending"] == false {
+                        self.emit(json!({"kind":"steered","id":event["id"],"turn":event["turn"]}));
+                    }
+                    return;
+                }
+            }
             Some("completed") => {
                 entry["status"] = json!("answered");
                 entry["stats"] = event.clone();
@@ -487,7 +540,9 @@ impl Live {
                     {
                         s.history = history;
                     }
-                    self.emit(event);
+                    let mut error = event;
+                    error["preflight"] = json!(!committed);
+                    self.emit(error);
                     self.emit(self.snapshot(&s));
                     return;
                 }

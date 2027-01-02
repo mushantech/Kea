@@ -15,7 +15,7 @@ use editor::Editor;
 use kea::{
     agent::{Effort, Work},
     config::Model,
-    error::{BUSY, Result, STORAGE},
+    error::{Result, STORAGE},
 };
 pub(super) use panel::pick_model;
 use panel::{Kind, Menu};
@@ -295,9 +295,6 @@ impl App {
             let command = self.input.take();
             return self.command(command.trim(), room);
         }
-        if self.active.is_some() {
-            return Err(BUSY);
-        }
         let id = live::id()?;
         let text = self
             .input
@@ -305,6 +302,11 @@ impl App {
             .strip_prefix("//")
             .map(|s| format!("/{s}"))
             .unwrap_or_else(|| self.input.text.clone());
+        if let Some((active, _)) = &self.active {
+            room.steer(active, &id, &text, self.access)?;
+            self.input.take();
+            return Ok(());
+        }
         room.start(id.clone(), text, self.access)?;
         self.local_send = Some((id, self.input.take()));
         Ok(())

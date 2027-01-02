@@ -97,6 +97,9 @@ impl Blocks {
             .take(self.rounds.len().saturating_sub(usize::from(pending)))
             .enumerate()
         {
+            if entry.first().is_some_and(|v| v["keaUpdate"].is_number()) {
+                continue;
+            }
             items.push(Item {
                 id: Some(format!("r{i}")),
                 text: text(entry),

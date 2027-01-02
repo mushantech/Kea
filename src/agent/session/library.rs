@@ -273,6 +273,18 @@ pub fn open_file(
     bound: Option<&Path>,
     name: &str,
 ) -> Result<std::fs::File> {
+    checked_file(profile, id, bound, name).map(|(_, file)| file)
+}
+
+/// The local host can ask the OS to select the already validated file.
+/// Keep the descriptor open while dispatching. Never return this absolute
+/// path to the editable page or permit the page to pick a different root.
+pub fn checked_file(
+    profile: &Profile,
+    id: &str,
+    bound: Option<&Path>,
+    name: &str,
+) -> Result<(PathBuf, std::fs::File)> {
     let root = match bound {
         Some(path) => {
             let work = folder(profile, path)?;
@@ -283,7 +295,9 @@ pub fn open_file(
     };
     let name = name.trim_start_matches("./");
     storage::ensure(!name.split('/').next().unwrap_or_default().contains(':'))?;
-    storage::open_relative(&root, name)
+    let file = storage::open_relative(&root, name)?;
+    let path = root.join(name);
+    Ok((path, file))
 }
 
 pub fn folder(profile: &Profile, path: &Path) -> Result<PathBuf> {

@@ -2,14 +2,13 @@
 // Follow-ups belong to this chat. A snapshot never pumps the queue.
 let backlog = [],
   paused = false,
-  redirecting = null,
   queueSession
 function followControls() {
   $('follow').hidden = !active
   $('enqueue').disabled = $('steer').disabled =
-    !connected || !!pending || !!recognition || !!redirecting || !input.value.trim()
+    !connected || !!pending || !!recognition || !input.value.trim()
   input.title = active
-    ? 'Enter to queue · Shift + Enter for a new line'
+    ? 'Enter to steer · Shift + Enter for a new line'
     : 'Enter to send · Shift + Enter for a new line'
 }
 function drawQueue() {
@@ -35,7 +34,7 @@ function drawQueue() {
       text = element('span', item.text)
     text.title = item.text
     const remove = element('button', 'Remove')
-    remove.disabled = item === pending?.queued || item === redirecting
+    remove.disabled = item === pending?.queued
     remove.onclick = () => {
       backlog.splice(i, 1)
       drawQueue()
@@ -64,8 +63,6 @@ function followEvent(e) {
       queueSession = e.session
       backlog = e.queue || []
     }
-    redirecting = null
-    $('redirect').close()
     pauseQueue()
     if (e.kind === 'snapshot') queueMicrotask(drawQueue)
   } else if (e.kind === 'start' && pending?.queued && pending.id === e.id) {
@@ -74,19 +71,14 @@ function followEvent(e) {
     drawQueue()
   } else if (e.kind === 'rejected') pauseQueue()
   else if (e.kind === 'completed' || e.kind === 'error') {
-    $('redirect').close()
-    const restart = redirecting
-    if (e.kind === 'error' && !restart) pauseQueue()
+    if (e.kind === 'error') pauseQueue()
     queueMicrotask(() => {
-      redirecting = null
-      if (restart && e.kind === 'completed') restart.text = restart.guidance
       drawQueue()
       pump()
     })
   }
 }
 function setupWorkflow() {
-  $('restartClose').onclick = $('cancelRestart').onclick = () => $('redirect').close()
   $('enqueue').onclick = () => {
     if (!active || $('enqueue').disabled) return
     if (!backlog.length) paused = false
@@ -97,31 +89,12 @@ function setupWorkflow() {
     input.focus()
   }
   $('steer').onclick = () => {
-    const id = active,
-      guidance = input.value
-    $('guidance').textContent = guidance
-    $('redirect').showModal()
-    $('restart').onclick = () => {
-      $('redirect').close()
-      if (!connected || !id || id !== active || guidance !== input.value) return
-      const request = current.querySelector('.user').textContent
-      redirecting = {
-        id: kea.sessions.operationId(),
-        guidance,
-        pauseAfter: paused && backlog.length > 0,
-        text:
-          request +
-          '\n\nUpdated guidance (the previous attempt was interrupted; check existing progress first):\n' +
-          guidance,
-      }
-      backlog.unshift(redirecting)
-      paused = false
-      input.value = ''
-      input.dispatchEvent(new Event('input'))
-      drawQueue()
-      phase('Stopping to restart')
-      kea.stop(id)
-    }
+    if (!active || $('steer').disabled) return
+    const text = input.value
+    pending = { id: kea.steer(active, text), text, steer: true }
+    pinned = true
+    controls()
+    input.focus({ preventScroll: true })
   }
   $('editMemory').onclick = () => {
     $('meter-dialog').close()

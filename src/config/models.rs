@@ -184,6 +184,9 @@ impl Config {
         if let Some(meta) = &self.desktop {
             return Ok(meta.models.clone());
         }
+        self.channel_models(true).await
+    }
+    pub(super) async fn channel_models(&self, refresh_catalog: bool) -> Result<Vec<Model>> {
         let key = self.secret()?;
         let client = Client::builder()
             .no_proxy()
@@ -232,7 +235,15 @@ impl Config {
         if out.is_empty() {
             Err(NETWORK)
         } else {
-            Directory::discover(&self.endpoint()?, &mut out).await;
+            if refresh_catalog {
+                Directory::discover(&self.endpoint()?, &mut out).await;
+            } else {
+                let endpoint = self.endpoint()?;
+                let directory = Directory::load(false).await;
+                for model in &mut out {
+                    directory.fill(&endpoint, model);
+                }
+            }
             Ok(out)
         }
     }

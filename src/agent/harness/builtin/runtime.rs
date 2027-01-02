@@ -14,7 +14,9 @@ pub struct Frame {
     pub previous: String,
     pub persistent: bool,
     pub review: bool,
+    /// The same missing requirement or answer recurred without new evidence.
     pub repeated: bool,
+    /// Consecutive stalled checks. Fresh progress resets this to zero.
     pub idle: u32,
     pub tools: Vec<String>,
     /// Each record has an ID followed by a space and its untrusted text.

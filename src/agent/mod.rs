@@ -6,6 +6,8 @@ mod model_pipe;
 mod provider;
 mod sandbox;
 mod session;
+mod steering;
+pub use steering::{Steering, effective_request};
 mod task;
 pub mod ui;
 use crate::{
@@ -40,11 +42,12 @@ pub struct Options {
     pub offline: bool,
     /// Opt in for this invocation only. Never derived from a project or a prompt.
     pub full_access: bool,
-    /// Require an independent review before dispatching a local tool.
+    /// Check host actions locally and send ambiguous proposals to a scoped reviewer.
     pub approve: bool,
     pub work: Work,
     pub resume: Option<String>,
     pub recovery: std::sync::Arc<Recovery>,
+    pub steering: std::sync::Arc<Steering>,
     pub effort: Effort,
 }
 
@@ -192,6 +195,11 @@ impl Agent {
             _=stop=>Err(CANCELED),
             done=task.execute(goal,&mut session)=>done,
         };
+        // A stop or provider failure can interrupt a queued correction. Keep
+        // the exact text in the journal and include it in an explicit resume.
+        for pending in self.options.steering.take(true) {
+            feed.emit(pending);
+        }
         session.finish(&result, &feed)?;
         drop(session);
         result.map(|completed| {

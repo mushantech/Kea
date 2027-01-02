@@ -165,16 +165,19 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+#refreshUI,
 #theme-switch,
 #showMemory {
   height: 34px;
   flex: none;
   color: var(--secondary);
 }
+#refreshUI,
 #theme-switch {
   width: 34px;
   padding: 0;
 }
+#refreshUI svg,
 #theme-switch svg,
 #showMemory svg {
   width: 18px;

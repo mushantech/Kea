@@ -4,6 +4,7 @@ mod catalog;
 pub mod desktop;
 mod models;
 mod pricing;
+mod review;
 use crate::{
     Profile,
     error::{CONFIG, Result, UNCONFIGURED},
@@ -68,6 +69,8 @@ pub struct Config {
     #[serde(skip)]
     details: Option<Model>,
     #[serde(skip)]
+    reviewers: std::sync::Arc<review::Pool>,
+    #[serde(skip)]
     desktop: Option<std::sync::Arc<desktop::Metadata>>,
 }
 
@@ -119,6 +122,7 @@ impl Config {
             binding: String::new(),
             desktop: None,
             details: None,
+            reviewers: Default::default(),
         };
         cfg.binding = cfg.binding()?;
         cfg.validate_connection()?;

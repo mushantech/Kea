@@ -6,9 +6,9 @@ English · [简体中文](desktop.zh-CN.md) · [Home](../README.md)
 
 | Computer | Package | Installation |
 | --- | --- | --- |
-| Apple silicon Mac | `Kea-0.7.0-mac-arm64.dmg` | Open the disk image, drag Kea to Applications and launch the installed copy |
-| Intel Mac | `Kea-0.7.0-mac-x64.dmg` | Use the Intel disk image and drag Kea to Applications |
-| Windows x64 | `Kea-0.7.0-windows-x64.exe` | Run the per-user installer and open the Kea shortcut |
+| Apple silicon Mac | `Kea-0.7.1-mac-arm64.dmg` | Open the disk image, drag Kea to Applications and launch the installed copy |
+| Intel Mac | `Kea-0.7.1-mac-x64.dmg` | Use the Intel disk image and drag Kea to Applications |
+| Windows x64 | `Kea-0.7.1-windows-x64.exe` | Run the per-user installer and open the Kea shortcut |
 
 These are the [build outputs](#build-and-verify). A source checkout does not contain binaries. The app includes a Rust service, Anthropic CLI and offline fingerprint reference assets. The Windows installer includes Git Bash. The Mac build includes the input helper.
 
@@ -43,10 +43,16 @@ The context ring opens the latest window, estimated usage, active rates and cost
 | --- | --- |
 | Sandbox | Project, UI and tool directories. Public web requests run through a scoped proxy where supported |
 | Offline tools | Local tool isolation with no general network. The configured model remains reachable |
-| Approve for me | A separate tool-free request reviews each exact local action. Invalid or missing approval denies that action |
+| Approve for me | Rust checks the proposed action locally. Ambiguous actions get a tool-free model review on the active channel |
 | Full access | Local commands, network and desktop operations run with the current OS user's access |
 
-Choose permissions below the composer. The last two modes require confirmation and reset on exit. A model review consumes credits and can be wrong. Enable local access only for trusted work.
+Choose permissions below the composer. Confirm when entering either local mode. Sending a message, a correction or an explicitly queued follow-up does not prompt again. Leaving the mode, restarting or forking does not carry over that grant. Enable local access only for trusted work.
+
+**Approve for me** can run literal commands such as `pwd`, `ls -la` and `cat report.txt | head -n 5` without a model review. It uses system utilities for these commands and refuses clear risks such as file removal, forced resets and direct credential reads. It checks the entire batch. Unknown programs, redirection, writes and most desktop input require review. Model reviews can misjudge an action. Use isolation for untrusted code.
+
+Kea considers only models on the current channel, preferring small chat models and avoiding known price increases. Size hints and prices are estimates. The reviewer sees the current request, project path, exact proposal and up to four short retained user messages to resolve references. It gets no tools. When a light model is unavailable or temporarily rate limited, Kea can try the selected model once as reviewer and temporarily skip the unavailable model. A denial, invalid verdict, authorization failure or hard quota error cannot authorize a retry with another model. The selected chat model stays unchanged.
+
+Hover over reply details for local checks, permission reviews and goal checks. The context meter also totals these checks on the visible branch. A local check spends zero review tokens. Review counts include unavailable attempts. Token counts are shown when reported. The estimated total already includes completed reviews at their own rates.
 
 **macOS** uses the system sandbox by default. Git needs the command line tools. For Rust policy evaluation install Rust and Xcode Command Line Tools. The app can find rustup under `~/.cargo/bin` even when launched from Finder. Isolated Bash can use the Python framework supplied by Apple's developer tools if available. Desktop control may require Accessibility and Screen Recording permission.
 
@@ -66,9 +72,15 @@ The `computer` tool accepts up to 24 steps per batch. It can return visible cont
 
 The chat shows local elapsed time and completed actions. This excludes model latency and approval. A dispatched action alone cannot confirm that a site accepted a change. Text observations can enter the conversation. Requested screenshots go to the selected model and are omitted from the saved conversation. Keep sensitive content outside the target and avoid full-screen captures.
 
+## During a reply
+
+- Press **Enter** or click **Steer** to add a message to the running turn. The message appears immediately and reaches the agent on its next call. An in-flight action can still finish. Use **Stop** to interrupt it.
+- Choose **Queue** for a separate request. Restored queues start paused. A fork shares the selected project and can chat independently. Concurrent Bash and browser operations in the same project wait their turn. A waiting operation can be cancelled.
+- Use the folder button beside a file to select it in Finder or File Explorer. Use the header refresh button, **⌘R** or **Ctrl+R** to load a personal UI change. The **Interface updated** banner also offers **Refresh** or **Later**. A refresh reconnects to the same task. Reopen the app to load a new native build.
+
 ## Work and learning
 
-**Standard** ends at the model's answer. **Persistent** asks a separate call to review progress. The reviewer sees the current goal, candidate answer, a short excerpt of retained working memory and recent action receipts. A removed tool observation leaves status and an optional reference to a literal command in the current goal. Its parameters and result are excluded. When work remains, the reviewer may request a continuation. A stalled or blocked task can be resumed manually.
+**Standard** ends at the model's answer. **Persistent** asks a separate call to review progress. The reviewer sees the current goal, candidate answer, a short excerpt of retained working memory and recent action receipts. A removed tool observation leaves status and an optional reference to a literal command in the current goal. Its parameters and result are excluded. A sufficient answer ends the task. A continuation must identify an exact, unmet part of the request. Repeating the same gap or answer without new evidence pauses work. A real dependency can require user input. Inspect the last result before choosing **Resume work**.
 
 Kea sizes its rolling checkpoint by data volume. It shortens older verbose results before dropping old receipts. The action count can outlast the detailed evidence. A crash between starting a command and receiving the result can leave an unknown outcome. Check the files before resuming. Kea cannot guarantee exactly-once delivery for arbitrary external effects. Quit the application to stop all active conversations.
 

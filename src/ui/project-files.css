@@ -46,6 +46,7 @@
   color: var(--secondary);
   overflow-wrap: anywhere;
 }
+.file-actions .file-locate,
 .file-actions .file-download {
   min-height: 29px;
   min-width: 29px;
@@ -53,6 +54,7 @@
   justify-content: center;
   max-width: 45%;
 }
+.file-locate svg,
 .file-download svg {
   width: 16px;
   height: 16px;

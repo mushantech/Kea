@@ -97,3 +97,75 @@ pub(super) fn choose() -> Result<Option<PathBuf>> {
     }
     Err(UNAVAILABLE)
 }
+
+const REVEAL_FAILED: Problem = Problem(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Could not select this file. Check that the folder is still available and try again.",
+);
+
+/// Select a single file without executing it, even when its name looks
+/// like a URL, shell command or application.
+pub(super) fn reveal(path: &std::path::Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut cmd = Command::new("/usr/bin/open");
+        cmd.arg("-R").arg(path);
+        cmd
+    };
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let path = path.to_str().ok_or(REVEAL_FAILED)?;
+        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        if !path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            || !path.get(1..).is_some_and(|s| s.starts_with(":\\"))
+            || path.contains('"')
+            || path.chars().any(char::is_control)
+        {
+            return Err(REVEAL_FAILED);
+        }
+        let root = PathBuf::from(std::env::var_os("SystemRoot").ok_or(REVEAL_FAILED)?);
+        let mut cmd = Command::new(root.join("explorer.exe"));
+        cmd.current_dir(root)
+            .raw_arg(format!("/select,\"{}\"", path.replace('/', "\\")));
+        cmd
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let uri = reqwest::Url::from_file_path(path).map_err(|_| REVEAL_FAILED)?;
+        let mut cmd = Command::new("/usr/bin/gdbus");
+        cmd.args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.FileManager1",
+            "--object-path",
+            "/org/freedesktop/FileManager1",
+            "--method",
+            "org.freedesktop.FileManager1.ShowItems",
+        ])
+        .arg(format!("['{}']", uri.as_str().replace('\'', "%27")))
+        .arg("");
+        cmd
+    };
+    let mut process = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| REVEAL_FAILED)?;
+    #[cfg(windows)]
+    {
+        // Explorer can keep a process alive for the lifetime of the new window.
+        std::thread::spawn(move || {
+            let _ = process.wait();
+        });
+        Ok(())
+    }
+    #[cfg(unix)]
+    if process.wait().is_ok_and(|s| s.success()) {
+        Ok(())
+    } else {
+        Err(REVEAL_FAILED)
+    }
+}

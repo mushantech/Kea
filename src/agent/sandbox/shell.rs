@@ -353,7 +353,12 @@ impl Workspace {
             || (self.harness.is_dir() && !workspace::within_quota(&self.harness))
             || (self.context.is_dir() && !workspace::within_quota(&self.context))
     }
-    fn launch(&self, script: &str, timeout: Duration) -> Result<(Process, Capture, Capture)> {
+    fn launch(
+        &self,
+        script: &str,
+        timeout: Duration,
+        local: bool,
+    ) -> Result<(Process, Capture, Capture)> {
         if script.trim().is_empty() || script.len() > MAX_SCRIPT || script.contains('\0') {
             return Err(INVALID);
         }
@@ -369,6 +374,14 @@ impl Workspace {
             let cmd = super::linux::command(self, &unit, timeout)?;
             (cmd, unit)
         };
+        if local {
+            // Do not resolve a locally approved utility through a project
+            // installation or a user-supplied PATH. Git Bash maps /usr/bin.
+            #[cfg(unix)]
+            cmd.env("PATH", "/usr/bin:/bin");
+            #[cfg(windows)]
+            cmd.env("PATH", "/usr/bin:/bin:/mingw64/bin");
+        }
         let mut stdin = tempfile::tempfile()?;
         stdin.write_all(script.as_bytes())?;
         stdin.rewind()?;
@@ -379,11 +392,19 @@ impl Workspace {
         Ok((process, stdout, stderr))
     }
     pub fn bash(&self, script: &str, timeout: Duration) -> Result<Outcome> {
-        let (process, out, err) = self.launch(script, timeout)?;
+        let (process, out, err) = self.launch(script, timeout, false)?;
         outcome(process.wait(|| self.over_quota())?, out, err)
     }
     pub async fn bash_async(&self, script: &str, timeout: Duration) -> Result<Outcome> {
-        let (process, out, err) = match self.launch(script, timeout) {
+        self.checked_bash(script, timeout, false).await
+    }
+    pub async fn checked_bash(
+        &self,
+        script: &str,
+        timeout: Duration,
+        local: bool,
+    ) -> Result<Outcome> {
+        let (process, out, err) = match self.launch(script, timeout, local) {
             #[cfg(windows)]
             Err(e) if e == ISOLATION || e == HOST_BASH => {
                 let message = if self.full_access {

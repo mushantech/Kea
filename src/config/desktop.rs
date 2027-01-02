@@ -49,6 +49,12 @@ struct Update {
     metadata: Metadata,
 }
 impl Metadata {
+    pub(super) fn risky(&self, id: &str) -> bool {
+        self.reports
+            .iter()
+            .any(|report| report.model == id && report.risk)
+    }
+
     fn model(&self, id: &str) -> Result<&Model> {
         self.models.iter().find(|m| m.id == id).ok_or(CONFIG)
     }

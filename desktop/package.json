@@ -2,7 +2,7 @@
   "name": "kea-desktop",
   "productName": "Kea",
   "description": "Local-first Rust agent with an evolving harness",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "author": "Mushan Tech",
   "homepage": "https://github.com/mushantech/Kea",
   "license": "UNLICENSED",

@@ -30,6 +30,7 @@ async function alignment(frame) {
   assert(await frame.locator('#meter-arc').isVisible())
   const boxes = await frame.locator('body').evaluate(() => {
     const ids = [
+      'refreshUI',
       'theme-switch',
       'showMemory',
       'composer',
@@ -52,7 +53,7 @@ async function alignment(frame) {
     return rects
   })
   for (const row of [
-    ['theme-switch', 'showMemory'],
+    ['theme-switch', 'showMemory', 'refreshUI'],
     ['folder', 'meter', 'model', 'effort', 'access'],
   ]) {
     for (let i = 1; i < row.length; i++) {
@@ -101,6 +102,17 @@ async function exercise({ page, frame, ready, shot, project, expectedErrors }) {
   assert.equal(await data.locator('main pre').textContent(), csv)
   await data.close()
   await checkDownload(page, target.locator('.file-download'), 'totals.csv', csv)
+  const revealed = []
+  await page.route('**/api/reveal/*', async (route) => {
+    revealed.push([route.request().method(), route.request().postDataJSON()])
+    await route.fulfill({ json: { requested: true } })
+  })
+  await Promise.all([
+    page.waitForResponse((response) => response.url().includes('/api/reveal/')),
+    target.locator('.file-locate').click(),
+  ])
+  assert.deepEqual(revealed, [['POST', { path: table }]])
+  await page.unroute('**/api/reveal/*')
   const body = frame.locator('body')
   assert(
     await body.evaluate(async () => {

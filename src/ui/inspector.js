@@ -126,6 +126,10 @@ function createInspector({ current }) {
               : 'Out of context'
       const card = row('You · ' + (i + 1), entry.request, tag, !kept && entry.status === 'answered')
       const events = entry.events || []
+      for (const e of events) {
+        if (e.kind === 'steer')
+          card.append(node('strong', 'You · Steer'), node('div', e.text, 'memoryText'))
+      }
       if (entry.partialContext)
         card.append(node('small', 'Older checkpoint · Partial context', 'memoryChange'))
       const answer =

@@ -36,13 +36,18 @@ const projectFiles = (() => {
     b.onclick = run
     return b
   }
-  function icon() {
+  function icon(folder = false) {
     const ns = 'http://www.w3.org/2000/svg'
     const svg = document.createElementNS(ns, 'svg')
     svg.setAttribute('viewBox', '0 0 24 24')
     svg.setAttribute('aria-hidden', 'true')
     const path = document.createElementNS(ns, 'path')
-    path.setAttribute('d', 'M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4')
+    path.setAttribute(
+      'd',
+      folder
+        ? 'M2.5 7V6a2 2 0 0 1 2-2h5l2.5 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2ZM3 10h18'
+        : 'M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4',
+    )
     svg.append(path)
     return svg
   }
@@ -78,7 +83,15 @@ const projectFiles = (() => {
     const save = action(downloadLabel ? label : null, 'Download ' + path, run('download'))
     save.className = 'file-download'
     save.prepend(icon())
-    line.append(open, save)
+    const manager = /Mac/.test(navigator.platform)
+      ? 'Finder'
+      : /Win/.test(navigator.platform)
+        ? 'File Explorer'
+        : 'file manager'
+    const locate = action(null, 'Show in ' + manager + ' · ' + path, run('reveal'))
+    locate.className = 'file-locate'
+    locate.append(icon(true))
+    line.append(open, save, locate)
     box.append(line, status)
     if (preview) {
       box.classList.add('file-image')

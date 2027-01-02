@@ -9,6 +9,42 @@ use std::collections::{BTreeSet, VecDeque};
 // Always keep the most recent in-flight action for crash recovery.
 const CHECKPOINT_BYTES: usize = 48 * 1024;
 
+/// Track stalled requirements, not the number of model replies. Rephrasing
+/// the same gap and repeating a command with a fresh ID are not progress.
+#[derive(Default)]
+pub(super) struct Checks {
+    gaps: BTreeSet<String>,
+    answers: BTreeSet<String>,
+    observations: BTreeSet<String>,
+    idle: u32,
+}
+impl Checks {
+    pub fn observation(&mut self, call: &Call, raw: &str) {
+        let mut action = json!(call);
+        action["id"] = Value::Null;
+        let state = crate::storage::hash(json!([action, raw]).to_string().as_bytes());
+        if self.observations.insert(state) {
+            self.gaps.clear();
+            self.answers.clear();
+            self.idle = 0;
+        }
+    }
+    pub fn observe(&mut self, requirement: &str, answer: &str) -> (bool, u32) {
+        let seen_answer = !self
+            .answers
+            .insert(crate::storage::hash(answer.trim().as_bytes()));
+        let seen_gap = !self
+            .gaps
+            .insert(crate::storage::hash(requirement.trim().as_bytes()));
+        if seen_gap || seen_answer {
+            self.idle = self.idle.saturating_add(1);
+        } else {
+            self.idle = 0;
+        }
+        (seen_gap || seen_answer, self.idle)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Progress {
     recent: VecDeque<Value>,

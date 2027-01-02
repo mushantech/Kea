@@ -280,7 +280,7 @@ impl Runtime {
             ..Frame::default()
         };
         // A guest can ask for more work after a first stall. It cannot
-        // authorize an endless sequence of tool-free retries.
+        // authorize an endless sequence of stalled retries.
         self.decide(goal, &frame, feed).pause || (repeated && idle >= 2) || idle >= 4
     }
 }
