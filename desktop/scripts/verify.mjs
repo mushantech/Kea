@@ -103,6 +103,24 @@ async function packaged(exe) {
   if (windows)
     for (const name of ['git/bin/bash.exe', 'git/cmd/git.exe', 'git/usr/bin/bash.exe'])
       await access(join(resources, name))
+  if (!windows) {
+    const binary = join(resources, 'bin', 'kea-input')
+    assert.equal(
+      run('/usr/bin/lipo', ['-archs', binary]).trim(),
+      target.endsWith('arm64') ? 'arm64' : 'x86_64',
+    )
+    if (host === target)
+      assert.equal(
+        JSON.parse(
+          execFileSync(binary, [], {
+            input: '{"action":"status"}',
+            encoding: 'utf8',
+            timeout: 15000,
+          }),
+        ).backend,
+        'macOS',
+      )
+  }
   const arch = target.split('-')[1]
   for (const name of ['kea', 'ant']) {
     const file = join(resources, 'bin', name + (windows ? '.exe' : ''))
@@ -149,7 +167,25 @@ async function launch(exe) {
     }
     assert(port, 'No debugging endpoint for isolated app acceptance.')
     console.log('Connecting to disposable installation')
-    const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 12000 })
+    // Attaching while Chromium is moving the sandboxed chat to its own
+    // renderer can leave CDP looking at the pre-navigation frame tree.
+    const endpoint = 'http://127.0.0.1:' + port
+    let ready = false
+    for (let i = 0; i < 200 && !ready; i++) {
+      if (child.exitCode !== null) throw Error('Kea exited during startup.')
+      const pages = await fetch(endpoint + '/json/list', { signal: AbortSignal.timeout(1500) })
+        .then((r) => r.json())
+        .catch(() => [])
+      ready = pages.some(
+        (p) =>
+          p.type === 'page' &&
+          (p.url.startsWith('kea://settings/connection/index.html') ||
+            /^http:\/\/127\.0\.0\.1:\d+\/.*#/.test(p.url)),
+      )
+      await delay(ready ? 300 : 100)
+    }
+    assert(ready, 'Kea did not open the expected startup page.')
+    const browser = await chromium.connectOverCDP(endpoint, { timeout: 20000 })
     const context = browser.contexts()[0]
     context.setDefaultTimeout(15000)
     const errors = []

@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { extract } from '@electron-internal/extract-zip'
 import builder from 'electron-builder'
+import { getMakeNsisPath } from 'app-builder-lib/out/toolsets/windows.js'
 import { artwork } from '../build/artwork.mjs'
 import { cache, host, output, prepare, project, sha256 } from './runtime.mjs'
 import pkg from '../package.json' with { type: 'json' }
@@ -27,6 +28,13 @@ async function dist({ name, runtime, archive }) {
   const arch = target.endsWith('arm64') ? Arch.arm64 : Arch.x64
   const staging = join(cache, 'build', target)
   const signer = process.env.KEA_MAC_IDENTITY || '-'
+  const nsis = '1.2.1'
+  if (windows && process.platform === 'win32' && !process.env.ELECTRON_BUILDER_NSIS_DIR) {
+    // Pass the verified bundle's compiler directly to electron-builder. The .cmd
+    // launcher on Windows re-parses quoted version strings containing spaces.
+    const compiler = await getMakeNsisPath(nsis)
+    process.env.ELECTRON_BUILDER_NSIS_DIR = join(dirname(compiler.path), 'windows')
+  }
   const config = {
     appId: 'com.mushantech.kea',
     productName: pkg.productName,
@@ -70,7 +78,7 @@ async function dist({ name, runtime, archive }) {
           'licenses/ant-LICENSE',
           'licenses/ant-LICENSE-MIT',
           'licenses/smol-toml-LICENSE',
-          ...(windows ? ['git/**/*'] : []),
+          ...(windows ? ['git/**/*'] : ['bin/kea-input']),
         ],
       },
       { from: 'build/NOTICES.md', to: 'licenses/NOTICES.md' },
@@ -104,7 +112,7 @@ async function dist({ name, runtime, archive }) {
       icon: 'build/generated/icon.png',
       signExecutable: Boolean(process.env.CSC_LINK || process.env.WIN_CSC_LINK),
     },
-    toolsets: { nsis: '1.2.1' },
+    toolsets: { nsis },
     nsis: {
       artifactName: name,
       oneClick: true,

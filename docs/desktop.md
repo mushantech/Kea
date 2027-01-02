@@ -8,7 +8,7 @@
 | Intel Mac | `Kea-0.5.0-mac-x64.dmg` | 使用 Intel 安装包，拖到 Applications 后运行 |
 | Windows x64 | `Kea-0.5.0-windows-x64.exe` | 运行安装程序，它会为当前用户安装 Kea 并创建快捷方式 |
 
-安装包自带桌面程序、本地 Rust 服务、Anthropic CLI 和离线模型指纹库。Windows 包含 Git Bash。macOS 的 Git 和桌面操作需要系统命令行工具。若预览版没有开发者签名或 Apple 公证，系统可能显示未知发布者或阻止打开。仅使用可信渠道提供的安装包，核对发布的 SHA-256 摘要。无需关闭系统安全功能。
+安装包自带桌面程序、本地 Rust 服务、Anthropic CLI 和离线模型指纹库。Windows 包含 Git Bash。macOS 包含预编译的桌面控制程序，Git 需要系统命令行工具。若预览版没有开发者签名或 Apple 公证，系统可能显示未知发布者或阻止打开。仅使用可信渠道提供的安装包，核对发布的 SHA-256 摘要。无需关闭系统安全功能。
 
 1. 首次打开，Kea 在本机查找 CC Switch 的 SQLite 或旧版配置。扫描不会发送任何模型请求。核对目标域名，勾选要用的渠道后点击 **Import selected**。Kea 复制选中项，源配置保持原样。凭据更新后在对应的渠道设置中重新导入。
 2. 也可以点 **Sign in with ChatGPT**、**Sign in with Claude** 或 **Custom API**。自定义接口支持 Chat Completions、Responses、Messages 及 Bearer 认证的 Messages 网关。使用 HTTPS，回环地址允许 HTTP 和空密钥。

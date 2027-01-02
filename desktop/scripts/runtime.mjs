@@ -143,6 +143,26 @@ async function copyRuntime(target, runtime) {
     join(notices, 'smol-toml-LICENSE'),
   )
   if (windows) await portableGit(runtime)
+  else {
+    // Compile on the build host. A fresh Mac should never have to compile
+    // Swift (or install Xcode) just to check its accessibility permissions.
+    const arch = target === 'darwin-arm64' ? 'arm64' : 'x86_64'
+    execFileSync(
+      '/usr/bin/xcrun',
+      [
+        'swiftc',
+        '-O',
+        '-target',
+        arch + '-apple-macosx13.0',
+        '-file-prefix-map',
+        project + '=.',
+        join(project, '../src/agent/sandbox/computer/macos.swift'),
+        '-o',
+        join(runtime, 'bin/kea-input'),
+      ],
+      { stdio: 'inherit' },
+    )
+  }
 }
 
 export async function prepare(target) {

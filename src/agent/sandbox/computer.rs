@@ -19,7 +19,7 @@ use std::{
 
 const DESKTOP: Problem = Problem(
     StatusCode::SERVICE_UNAVAILABLE,
-    "Desktop action unavailable. Check screen recording and accessibility permissions for this terminal, or use a supported graphical session.",
+    "Desktop action unavailable. Check screen recording and accessibility permissions for Kea or your terminal, or use a supported graphical session.",
 );
 const ACTIONS: [&str; 10] = [
     "status",
@@ -128,9 +128,19 @@ async fn platform(ws: &Workspace, plan: &Plan) -> Result<Value> {
     let dir = tempfile::tempdir_in(ws.scratch.parent().ok_or(INVALID)?)?;
     #[cfg(target_os = "macos")]
     let cmd = {
-        let mut cmd = host::command("/usr/bin/swift");
-        cmd.current_dir(dir.path())
-            .args(["-e", include_str!("computer/macos.swift")]);
+        let mut cmd = match std::env::var_os("KEA_INPUT_HELPER") {
+            Some(helper) => {
+                let path = std::path::PathBuf::from(helper);
+                ensure(path.is_absolute() && path.is_file()).map_err(|_| DESKTOP)?;
+                host::command(path)
+            }
+            None => {
+                let mut cmd = host::command("/usr/bin/swift");
+                cmd.args(["-e", include_str!("computer/macos.swift")]);
+                cmd
+            }
+        };
+        cmd.current_dir(dir.path());
         cmd
     };
     #[cfg(windows)]

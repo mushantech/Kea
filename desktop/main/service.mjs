@@ -7,6 +7,7 @@ const unavailable = 'Kea could not reach its local service. Close other Kea wind
 
 export function runtimeEnv(resources, base = process.env, platform = process.platform) {
   const env = { ...base }
+  if (platform === 'darwin') env.KEA_INPUT_HELPER = join(resources, 'bin', 'kea-input')
   if (platform === 'win32') {
     const git = join(resources, 'git')
     const path = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') || 'PATH'

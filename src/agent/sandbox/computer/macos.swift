@@ -27,7 +27,7 @@ if command.action == "status" {
     finish(["screen": capture, "input": trusted, "width": width, "height": height, "backend": "macOS"])
 }
 if command.action == "screenshot" {
-    guard capture else { fail("Allow Screen & System Audio Recording for the terminal in macOS Privacy & Security, then restart the terminal.") }
+    guard capture else { fail("Allow Screen & System Audio Recording for Kea (or the invoking terminal) in macOS Privacy & Security, then reopen it.") }
     let raw = URL(fileURLWithPath: "capture.jpg")
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -47,7 +47,7 @@ if command.action == "screenshot" {
     try jpeg.write(to: URL(fileURLWithPath: "display.jpg"))
     finish(["width": width, "height": height])
 }
-guard trusted else { fail("Allow Accessibility for the terminal in macOS Privacy & Security, then restart the terminal.") }
+guard trusted else { fail("Allow Accessibility for Kea (or the invoking terminal) in macOS Privacy & Security, then reopen it.") }
 let source = CGEventSource(stateID: .hidSystemState)
 func send(_ event: CGEvent?) {
     guard let event else { fail("Could not create input event.") }

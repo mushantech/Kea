@@ -5,7 +5,7 @@ const chat = /^http:\/\/127\.0\.0\.1:\d+\//
 const settings = /^kea:\/\/settings\/connection\/index\.html/
 async function capture(page, name) {
   if (process.env.KEA_SCREENSHOTS)
-    await page.screenshot({ path: join(process.env.KEA_SCREENSHOTS, name + '.png') })
+    await page.screenshot({ scale: 'css', path: join(process.env.KEA_SCREENSHOTS, name + '.png') })
 }
 function packet(delta, finish_reason = null) {
   return 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'
@@ -109,7 +109,24 @@ async function ui({ start, user, api, key, calls, discovery }) {
     await pick(view, frame, 'work', 'persistent')
     await frame.locator('#input').fill('Check Bash, Git and desktop status.')
     await frame.locator('#input').press('Enter')
-    await frame.getByText('Goal checked', { exact: true }).waitFor({ timeout: 60000 })
+    try {
+      await frame.getByText('Goal checked', { exact: true }).waitFor({ timeout: 60000 })
+    } catch (error) {
+      console.log(
+        'Interrupted after fixture request',
+        calls(),
+        await frame
+          .locator('body')
+          .evaluate((b) => ({
+            statuses: [...b.querySelectorAll('[role=status], .error')].map((e) => e.className),
+            access: b.querySelector('#access')?.dataset.mode,
+            work: b.querySelector('#work')?.dataset.mode,
+            messageCount: b.querySelectorAll('article').length,
+          }))
+          .catch(() => 'detached'),
+      )
+      throw error
+    }
     assert.equal(calls(), 10)
     await capture(view, 'desktop-persistent')
     console.log('Local Bash, Git, desktop status, per-tool approvals and Persistent checks OK.')
