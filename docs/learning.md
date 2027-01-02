@@ -28,6 +28,8 @@ In **Context**, compare **Original record** with **Working context**. During inf
 
 The Persistent reviewer sees a bounded excerpt of retained memory and recent action receipts. If the agent removes a tool round, the checkpoint drops its proposal and result. The receipt can keep the ordinal, tool, status and a reference to an explicit action already in the current user goal. This helps detect omitted work while respecting the context edit. An interruption with an unknown action outcome still requires investigation.
 
+Before announcing an action or result in Persistent mode, Kea saves the event in the original record and updates a separate checkpoint. Explicit resume restores the retained selection, complete recent tool pairs and, for the same Rust revision, the interrupted policy's step and cue. Partial observations are untrusted reminders. Removed output stays out of the model input. A later manual edit replaces the interrupted memory selection. Kea recomputes permissions and available tools.
+
 ## From feedback to a revision
 
 Use feedback from the chat or evidence of repeated failures. Resolve the immediate problem first. Change the policy only when the proposed behavior will be useful again. Use synthetic examples without private identifiers or transcript data.

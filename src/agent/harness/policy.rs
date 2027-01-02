@@ -144,6 +144,7 @@ pub(in crate::agent) struct Runtime {
     program: Option<Program>,
     revision: String,
     pub(in crate::agent) advice: Option<String>,
+    offset: u32,
 }
 impl Runtime {
     pub(super) fn start(checkout: &Checkout, goal: &str, feed: &Feed<'_>) -> Self {
@@ -152,6 +153,7 @@ impl Runtime {
             program: None,
             revision: checkout.revision.clone(),
             advice: None,
+            offset: 0,
         };
         if method.files.is_empty() {
             return this;
@@ -182,6 +184,24 @@ impl Runtime {
         feed.emit(json!({"kind":"method","status":status,"revision":this.revision}));
         this
     }
+    // Resume only the same policy's untrusted state. Tool visibility and
+    // permissions are always recomputed for the new session.
+    pub(in crate::agent) fn resume(&mut self, saved: &serde_json::Value, ctx: &mut Context) {
+        if self.program.is_some()
+            && saved["revision"] == self.revision
+            && let Some(cue) = saved["cue"].as_str().filter(|s| valid_text(s))
+            && let Some(step) = saved["step"].as_u64().and_then(|n| u32::try_from(n).ok())
+        {
+            ctx.cue = cue.to_owned();
+            self.offset = step;
+        }
+    }
+    pub(in crate::agent) fn checkpoint(&self, step: u32, ctx: &Context) -> serde_json::Value {
+        if self.program.is_none() {
+            return serde_json::Value::Null;
+        }
+        json!({"revision": self.revision, "step": step.saturating_add(self.offset), "cue":ctx.cue})
+    }
     fn failed(&mut self, feed: &Feed<'_>) {
         self.program = None;
         feed.emit(json!({"kind":"method","status":"fallback","revision":self.revision}));
@@ -208,7 +228,7 @@ impl Runtime {
         feed: &Feed<'_>,
     ) -> Vec<String> {
         let mut frame = Frame {
-            step,
+            step: step.saturating_add(self.offset),
             previous: std::mem::take(&mut ctx.cue),
             persistent,
             ..Frame::default()
@@ -252,7 +272,7 @@ impl Runtime {
         feed: &Feed<'_>,
     ) -> bool {
         let frame = Frame {
-            step,
+            step: step.saturating_add(self.offset),
             review: true,
             persistent: true,
             repeated,
@@ -288,7 +308,19 @@ mod tests {
             ),
             revision: "local".into(),
             advice: None,
+            offset: 0,
         };
+        let mut ctx = Context::new(json!({}), &[], "Check");
+        let state = json!({"step":7,"revision":"old","cue":"position 8"});
+        runtime.resume(&state, &mut ctx);
+        assert!(ctx.cue.is_empty());
+        assert_eq!(runtime.offset, 0);
+        runtime.resume(
+            &json!({"revision":"local","step":7,"cue":"position 8"}),
+            &mut ctx,
+        );
+        assert_eq!(ctx.cue, "position 8");
+        assert_eq!(runtime.checkpoint(1, &ctx)["step"], 8);
         assert!(runtime.pause("pause early", 1, false, 0, &feed));
         assert!(!runtime.pause("continue", 2, true, 1, &feed));
         assert!(runtime.pause("continue", 3, true, 2, &feed));

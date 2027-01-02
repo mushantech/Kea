@@ -101,6 +101,7 @@ fn transcript(profile: &Profile, name: &str, original: bool) -> Result<Value> {
     for entry in &mut state.entries {
         if let Some(row) = entry.as_object_mut() {
             row.remove("_memory");
+            row.remove("_resume");
             if let Some(Value::Array(edits)) = row.remove("_edits") {
                 row.insert(
                     "contextChanges".into(),
@@ -215,14 +216,23 @@ impl Session {
     pub fn prior(&self) -> &[Memory] {
         self.revision_prior.as_deref().unwrap_or(&self.state.memory)
     }
-    /// Persist the last few observations between side effects. The original
-    /// goal is separate. A checkpoint cannot select permissions or a provider.
-    pub fn checkpoint(&mut self, evidence: &std::collections::VecDeque<Value>) -> Result<()> {
-        self.state.entries.last_mut().ok_or(INVALID)?["progress"] = json!(evidence);
+    // One atomic write. The original journal and the bounded working state
+    // have different readers. A resume never reads the event journal.
+    pub fn checkpoint(
+        &mut self,
+        evidence: &std::collections::VecDeque<Value>,
+        resume: &Value,
+        events: Value,
+    ) -> Result<()> {
+        let last = self.state.entries.last_mut().ok_or(INVALID)?;
+        last["events"] = events;
+        last["progress"] = json!(evidence);
+        last["_resume"] = resume.clone();
         self.save()
     }
-    pub fn progress(&self) -> Option<&Value> {
-        self.state.entries.last()?.get("progress")
+    pub fn progress(&self) -> Option<(&Value, &Value)> {
+        let last = self.state.entries.last()?;
+        Some((last.get("progress")?, &last["_resume"]))
     }
     pub fn start(
         &mut self,
@@ -256,10 +266,15 @@ impl Session {
             {
                 return Err(STALE);
             }
-            Some(last["progress"].clone())
+            Some((last["progress"].clone(), last["_resume"].clone()))
         } else {
             None
         };
+        // Only the latest attempt is resumable. Never keep a second working
+        // copy on a historical branch or an unrelated new request.
+        if let Some(last) = self.state.entries.last_mut().and_then(Value::as_object_mut) {
+            last.remove("_resume");
+        }
         if let Some(last) = self.state.entries.last_mut()
             && last["status"] == "running"
         {
@@ -281,7 +296,8 @@ impl Session {
         } else {
             "sandbox"
         });
-        if let Some(progress) = resume {
+        if let Some((progress, working)) = resume {
+            entry["_resume"] = working;
             entry["resumes"] = json!(options.resume);
             entry["progress"] = progress;
         }
@@ -306,6 +322,7 @@ impl Session {
         last["events"] = Value::Array(feed.history());
         match result {
             Ok(completion) => {
+                last.as_object_mut().ok_or(INVALID)?.remove("_resume");
                 last["status"] = json!("answered");
                 last["answer"] = json!(completion.answer);
                 last["stats"] = completion.event.clone();

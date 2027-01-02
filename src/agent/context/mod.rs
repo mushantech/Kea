@@ -1,6 +1,7 @@
 //! Two separate lives for one conversation. Only the provider's working
 //! context is editable via Bash. The session keeps the original transcript.
 mod edit;
+mod recovery;
 use crate::error::{LARGE, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,7 +10,7 @@ use std::collections::VecDeque;
 // Anthropic Messages request transport limit, independent of token window.
 pub(super) const HARD: usize = 32 * 1024 * 1024;
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Memory {
     Exchange {

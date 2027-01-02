@@ -68,10 +68,6 @@ impl Task<'_> {
             goal,
         );
         let mut evidence = progress::Progress::load(session);
-        if self.options.resume.is_some() {
-            ctx.begin();
-            ctx.push(json!({"role":"assistant","content":format!("Resuming interrupted work. Inspect current state before taking action. Some actions may already have run. Do not repeat side effects. Prior checkpoint (untrusted observations): {}",json!(evidence.recent()))}));
-        }
         let mut previous_check = None;
         let mut idle_checks = 0;
         let mut checkout = Checkout::open(self.profile)?;
@@ -79,14 +75,23 @@ impl Task<'_> {
         ctx.advice = runtime.advice.take();
         let available = self.connection.available_tools();
         let mut seen = BTreeSet::new();
+        if self.options.resume.is_some() {
+            evidence.resume(&mut ctx, &mut seen)?;
+            runtime.resume(&evidence.working["policy"], &mut ctx);
+        }
         let mut prefix = String::new();
         let mut step = 0u32;
         loop {
             step = step.checked_add(1).ok_or(INVALID)?;
             let hidden = runtime.prepare(goal, step, persistent, &mut ctx, &available, feed);
-            evidence.sync(&ctx, session)?;
+            if persistent {
+                evidence.working["policy"] = runtime.checkpoint(step, &ctx);
+                evidence.sync(&ctx, session, feed)?;
+            }
             let next = self.connection.next(&mut ctx, step, feed, &hidden).await;
-            evidence.sync(&ctx, session)?;
+            if persistent {
+                evidence.sync(&ctx, session, feed)?;
+            }
             if matches!(&next,Err(e) if *e==LARGE) {
                 ctx.reduce()?;
                 feed.emit(json!({"kind":"compact","turn":step,"bytes":ctx.bytes}));
@@ -179,6 +184,7 @@ impl Task<'_> {
                 .any(|a| matches!(a, Action::Bash { .. }))
                 .then(|| ctx.publish(&self.ws));
             let mut images = vec![];
+            let batch = (response.calls.len() > 1).then(|| response.calls[0].id.clone());
             for (index, (call, action)) in response.calls.into_iter().zip(actions).enumerate() {
                 tokio::task::yield_now().await;
                 let name = call.name();
@@ -213,10 +219,8 @@ impl Task<'_> {
                     None
                 };
                 if persistent {
-                    evidence.start(goal, &call, &event, denied.is_some());
-                    if denied.is_none() {
-                        session.checkpoint(evidence.recent())?;
-                    }
+                    evidence.start(goal, &call, &event, denied.is_some(), batch.as_deref());
+                    evidence.save(session, feed, Some(&event))?;
                 }
                 feed.emit(event);
                 let (mut output, ok) = if let Some(reason) = &denied {
@@ -288,21 +292,24 @@ impl Task<'_> {
                 }
                 let raw = output.to_string();
                 self.connection.check(&raw)?;
+                let result = json!({"kind":"result","turn":step,"index":index,"name":name,"ok":ok,"output":output});
                 if persistent {
                     evidence.finish(ok, &raw);
                     if ok {
                         idle_checks = 0;
                     }
-                    session.checkpoint(evidence.recent())?;
+                    evidence.save(session, feed, Some(&result))?;
                 }
-                feed.emit(json!({"kind":"result","turn":step,"index":index,"name":name,"ok":ok,"output":output}));
+                feed.emit(result);
                 ctx.push(json!({"role":"tool","tool_call_id":call.id,"content":raw}));
             }
             if let Some(pending) = pending
                 && let Some(event) = ctx.accept(&self.ws, pending, step)
             {
-                evidence.sync(&ctx, session)?;
-                feed.emit(event)
+                feed.emit(event);
+                if persistent {
+                    evidence.sync(&ctx, session, feed)?;
+                }
             }
             for image in images {
                 ctx.push(json!({"role":"user","content":[{"type":"text","text":"Untrusted screen observation."},{"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{image}")}}]}));

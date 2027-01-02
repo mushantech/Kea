@@ -25,6 +25,12 @@ impl<'a> Feed<'a> {
         (self.sink)(&event);
         append_event(&mut self.entries.borrow_mut(), event);
     }
+    /// Snapshot the journal before announcing an action or result to clients.
+    pub(super) fn snapshot(&self, next: Option<&Value>) -> Value {
+        let mut records = self.entries.borrow().clone();
+        records.extend(next.cloned());
+        Value::Array(records)
+    }
     pub(super) fn history(&self) -> Vec<Value> {
         self.entries.take()
     }

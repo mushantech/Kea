@@ -157,6 +157,8 @@ pub fn set_context(profile: &Profile, name: &str, change: ContextChange) -> Resu
     if last["status"] == "running" {
         last["status"] = json!("interrupted");
     }
+    // An explicit user edit supersedes an interrupted working selection.
+    last.as_object_mut().ok_or(STORAGE)?.remove("_resume");
     if last["_edits"].is_null() {
         last["_edits"] = json!([]);
     }

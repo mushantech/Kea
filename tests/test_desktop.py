@@ -338,6 +338,58 @@ class Desktop(unittest.TestCase):
         self.assertIn("Prior checkpoint", json.dumps(self.seen[5]))
         self.assertIn("proof", json.dumps(self.seen[5]))
 
+    def test_crash_separates_the_original_journal_from_the_selected_working_set(self):
+        arrived, release = threading.Event(), threading.Event()
+        removed = secrets.token_hex(12)
+        retained = secrets.token_hex(12)
+        stale = secrets.token_hex(12)
+        (self.project/"old").write_text(f"echo {removed} >&2\nexit 101\n")
+        (self.project/"current").write_text(f"echo {retained}\n")
+        def hold():
+            arrived.set()
+            release.wait(12)
+            return text("Too late.")
+
+        self.replies.append(text("Previous exchange "+stale))
+        self.send("Previous question")
+        self.wait()
+        self.action("work", work="persistent")
+        clear = """printf '%s' '{"items":[{"text":"Retained instruction"}]}' > "$KEA_CONTEXT" """
+        self.replies.extend([tool(call("bash", {"script":"bash old"}, "old")),
+            tool(call("bash", {"script":clear}, "edit")),
+            tool(call("bash", {"script":"bash current"}, "new"),
+                 call("bash", {"script":"echo second"}, "second", 1)),
+            hold, text("Recovered."), verdict("complete")])
+        task=self.send("Run bash old, clean working memory, then run bash current.")
+        try:
+            self.assertTrue(arrived.wait(10))
+            self.process.kill()
+            self.assertNotIn(self.key, "".join(self.process.communicate(timeout=8)))
+        finally:
+            release.set()
+        self.start()
+        interrupted=self.request("read/demo/original")["history"][-1]
+        self.assertEqual(interrupted["status"], "interrupted")
+        self.assertEqual(sum(e["kind"]=="result" for e in interrupted["events"]),4)
+        self.assertIn(removed, json.dumps(interrupted["events"]))
+        self.assertNotIn(removed, json.dumps(interrupted["progress"]))
+        self.assertNotIn("_resume", interrupted)
+        self.action("resume",id=secrets.token_hex(16),access=self.access,**{"from":task})
+        self.assertEqual(self.wait()["stats"]["outcome"], "complete")
+        self.assertEqual(len(self.seen),7)
+        for secret in (removed, stale):
+            self.assertNotIn(secret, json.dumps(self.seen[5:]))
+        self.assertIn("Retained instruction",json.dumps(self.seen[5:]))
+        self.assertIn(retained,json.dumps(self.seen[5]))
+        messages=self.seen[5]["messages"]
+        calls=[c for m in messages if (c := m.get("tool_calls"))]
+        self.assertEqual([[c["id"] for c in batch] for batch in calls],[["edit"],["new","second"]])
+        review=json.loads(self.seen[6]["messages"][-1]["content"])
+        self.assertEqual(review["actionCount"],4)
+        self.assertTrue(review["recentObservations"][0]["observationRemoved"])
+        self.assertIn(retained,json.dumps(review))
+        self.assertEqual(self.request("read/demo/original")["history"][-2], interrupted)
+
     def test_killed_service_cannot_replay_a_completed_write_or_inherit_full_access(self):
         arrived, release = threading.Event(), threading.Event()
 
