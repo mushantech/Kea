@@ -135,7 +135,9 @@ impl Task<'_> {
                 let mut event = json!({"kind":"completed","turns":step,"compactions":ctx.compactions,"edits":ctx.edits});
                 if persistent {
                     feed.emit(json!({"kind":"review","turn":step,"purpose":"completion"}));
-                    let mut verdict = self.completion(goal, &prefix, &evidence, &mut tokens).await;
+                    let mut verdict = self
+                        .completion(goal, &prefix, &ctx, &evidence, &mut tokens)
+                        .await;
                     let state =
                         crate::storage::hash(json!([prefix, evidence]).to_string().as_bytes());
                     if verdict.decision == "continue"
@@ -219,7 +221,7 @@ impl Task<'_> {
                     if evidence.len() >= 12 {
                         evidence.pop_front();
                     }
-                    evidence.push_back(json!({"tool":name,"proposal":control::excerpt(&json!(call).to_string(),1024),"status":"started, outcome unknown"}));
+                    evidence.push_back(json!({"tool":name,"callId":call.id,"proposal":control::excerpt(&json!(call).to_string(),1024),"status":"started, outcome unknown"}));
                     session.checkpoint(&evidence)?;
                 }
                 feed.emit(event);
@@ -302,7 +304,7 @@ impl Task<'_> {
                         if evidence.len() >= 12 {
                             evidence.pop_front();
                         }
-                        evidence.push_back(json!({"tool":name,"status":"denied"}));
+                        evidence.push_back(json!({"tool":name,"callId":call.id,"status":"denied"}));
                     } else if let Some(note) = evidence.back_mut() {
                         note["status"] = json!(if ok { "returned" } else { "failed" });
                     }

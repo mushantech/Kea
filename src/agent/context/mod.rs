@@ -127,6 +127,18 @@ impl Context {
             "tools":body["tools"].as_array().into_iter().flatten().filter_map(|t|t["name"].as_str().or_else(||t["function"]["name"].as_str())).collect::<Vec<_>>()})
     }
 
+    /// The completion reviewer sees only the current working set. The
+    /// immutable journal is for the user, never a hidden source of context.
+    pub(super) fn recent_memory(&self) -> impl Iterator<Item = &Memory> {
+        self.blocks.history.iter().rev().take(4).rev()
+    }
+    pub(super) fn retained_call(&self, id: &str) -> bool {
+        self.blocks
+            .rounds
+            .iter()
+            .flatten()
+            .any(|row| row["role"] == "tool" && row["tool_call_id"] == id)
+    }
     pub fn begin(&mut self) {
         self.blocks.rounds.push_back(Vec::new());
     }

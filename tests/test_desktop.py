@@ -193,6 +193,30 @@ class Desktop(unittest.TestCase):
             self.assertEqual(set(json.loads(req["messages"][1]["content"])), {"goal","permissions","proposal","project"})
         self.assertTrue(json.loads(self.seen[-1]["messages"][-1]["content"])["denied"])
 
+    def test_completion_checks_retained_followups_without_reading_removed_items(self):
+        keep = json.dumps({"items": [{"id": "h1", "text": "User: Case-819\nAssistant: Noted"}]})
+        self.replies.extend([
+            text("Retired"), text("Noted"),
+            tool(call("bash", {"script": "echo dropped-tool-observation"})),
+            tool(call("bash", {"script": f"""printf '%s' '{keep}' > "$KEA_CONTEXT" """}, "clean")),
+            text("Case-819"), verdict("complete")
+        ])
+        self.send("Deleted-441")
+        self.wait()
+        self.send("Case-819")
+        self.wait()
+        self.action("work", work="persistent")
+        self.send("Keep the most recent case only, then return its code.")
+        entry = self.wait()
+        self.assertEqual(entry["stats"]["outcome"], "complete")
+        review = self.seen[-1]
+        self.assertNotIn("tools", review)
+        payload = json.loads(review["messages"][-1]["content"])
+        self.assertEqual(payload["recentWorkingMemory"], [{"request": "Case-819", "answer": "Noted"}])
+        self.assertNotIn("Deleted-441", json.dumps(review))
+        self.assertNotIn("dropped-tool-observation", json.dumps(review))
+        self.assertEqual(len(self.snapshot()["history"]), 3)
+
     def test_progress_review_separate_from_effort_and_resume_after_restart(self):
         self.action("work", work="persistent")
         self.action("effort", effort="high")
