@@ -1,31 +1,81 @@
-# Learning as a small, reversible method
+# How Kea changes its own behavior
 
-A new profile already has a harness. The base is a short instruction, a model and tool loop, working memory, an isolated executor and a version store. The optional learned program starts empty. New behavior needs a concrete use, feedback and a way to measure whether the change helped.
+English · [简体中文](learning.zh-CN.md) · [Home](../README.md)
 
-## One request
+A fresh profile starts with a [running Rust policy](../src/agent/harness/builtin.rs), a [short system prompt](../src/agent/prompt.md), model adapters, tools, a context editor, an evaluator and a Git history. The policy has source code on day one. A user starts with no personal revisions.
 
-1. Acquire the session and project locks. Persist the request before the first inference. An interruption leaves an inspectable record. Reopening a session never resubmits an old operation.
-2. Load the active method revision. Compile and run it offline on the current request. Include any matching advice as untrusted context. A failed method leaves the base agent available.
-3. Stream the answer or collect an entire tool batch. Check all identifiers, names and arguments before executing the first action. Only public output is kept. Preserve truncated drafts as inert data and continue from observed results.
-4. Give Bash a working transcript in `$KEA_CONTEXT`. Keeping an item unchanged retains its role and paired calls. Changed content is an untrusted note. The user goal and base instructions stay outside the editable file. Editing it cannot erase terminal history.
-5. Record the public result and updated working memory. The next request loads the current method, which may have changed in another conversation.
+## What runs on every step
 
-## Tools written during work
+1. The host fixes the selected policy revision for the duration of a user request. The initial implementation calls `decide` directly. A learned implementation is compiled and run offline in a separate process.
+2. Before each main model call the policy receives the goal and a frame. It can select or reorder retained exchanges, summaries and complete tool rounds, hide tools for that call, adjust overflow handling and add a note or temporary cue. The host applies the decision to the actual request.
+3. Kea streams output, validates complete tool calls and records their results. A hidden tool cannot be dispatched even if a model requests it by name. The user chooses the permission mode. The guest policy cannot grant local privileges.
+4. In Persistent mode, a separate model request checks the goal against recent evidence. If it recommends continuing, the policy can pause the loop. The host still handles cancellation, permission decisions and stalled runs.
+5. Kea saves the original record and retained working memory separately. An activated revision takes effect on the next request. A failing guest falls back to the built-in policy.
 
-Project and profile tool directories persist between requests. The model chooses scope, language and workflow. A trusted Bash call can opt into `kea-model`, a temporary text interface to the configured provider. A program supplies its own prompt and receives only the completed text. It gets no implicit transcript or tool dispatch. The parent session reports each invocation and accounts for usage when reported. Additional calls use provider credits. A program can implement delegation or a conversation protocol in its own code.
+The host owns credentials, isolation, model transport, case scoring, revision history and recovery. These are outside the editable Rust policy. The agent can build additional tools and multi-role programs with Bash and `kea-model`. A new profile does not need a prewritten agent hierarchy.
 
-## A feedback experiment
+## Three ways to manage context
 
-User feedback in chat is evidence of a problem. Prefer solving that instance immediately. When the problem recurs, describe the smallest change that might transfer. Use invented training inputs, distinct transfer cases and unrelated examples with an empty expected result. Avoid task, project and account identifiers.
+| Intended lifetime | Interface | Example |
+| --- | --- | --- |
+| The current working set | Write `$KEA_CONTEXT` from Bash | Remove a stale tool exchange, retain two decisions and add a note |
+| One running request | Return `Plan.cue`, then read `Frame.previous` | Remember a position after an old result disappears. Replace the cue each step |
+| Future requests | Edit `$KEA_HARNESS/main.rs` and run the evaluation | Automate a repeatable policy in response to a user's feedback |
 
-The host compiles safe standard-library Rust inside an offline sandbox. For a direct proposal, it compares the active program and candidate against both groups. A gain requires more correct outputs in each group, preserved previous matches and a successful independent replay. Cases rotated out of the active set receive a final regression check. The host computes every score.
+The context file is JSON. Preserve item IDs and text to retain complete records, omit items to drop them or insert `{"text":"a working note"}`. Writing `{"restore":true}` undoes a recent edit when an undo point exists. A working note can persist. A temporary cue appears in the live model input after the latest observations and clears on completion. An empty cue clears the previous one.
 
-An optional `improve.rs` receives only the candidate sources and the current training misses. The host runs two rounds with the original optimizer frozen, then two with a successor allowed. Both arms must agree on their first step. A changed optimizer must actually run, yield an accepted change and beat the frozen arm on both groups. Replay both experiments and the selected program. Discard untested successors. The host will never infer recursive progress from an unsupported claim.
+In **Context**, compare **Original record** with **Working context**. During inference the latter projects the most recent encoded input, with placeholders for images. After completion it shows what will be inherited. The two views answer different questions. A tool may have run and changed a file even though its output is absent from the next request.
 
-## Activation and limits
+The Persistent reviewer sees a bounded excerpt of retained memory and recent action receipts. If the agent removes a tool round, the checkpoint drops its proposal and result. The receipt can keep the ordinal, tool, status and a reference to an explicit action already in the current user goal. This helps detect omitted work while respecting the context edit. An interruption with an unknown action outcome still requires investigation.
 
-The winning source, examples, reason and measurements are committed to a private bare Git repository using a matching base revision. Two concurrent writers cannot silently overwrite each other. Restoring an old revision or `initial` appends another commit. Rejected trials do not alter the head.
+## From feedback to a revision
 
-The model proposing a method can see its own examples. Transfer inputs are withheld from the optimizer during execution, but these are author-designed tests. Improvement in that experiment is narrower than demonstrated generalization. Inspect future project outcomes and the user's subsequent feedback. Restore a prior revision when those observations contradict the evaluation.
+Use feedback from the chat or evidence of repeated failures. Resolve the immediate problem first. Change the policy only when the proposed behavior will be useful again. Use synthetic examples without private identifiers or transcript data.
 
-The adaptive program produces advice and can generate Rust successors. The host owns credentials, sandbox policy, protocol parsing, scoring and Git writes. Automatic self-replacement of this host, an unbounded autonomous background learner and permanent subagent services are outside this implementation.
+The agent can inspect `$KEA_HARNESS/README.md` and edit the checkout. To inspect or develop a revision independently, run
+
+```sh
+kea harness history
+kea harness export ./policy
+# Modify main.rs and add training and holdout examples to cases.json.
+kea harness test ./policy
+kea harness evolve ./policy --message 'Preserve action progress when observations expire'
+kea harness history
+```
+
+`test` never activates a revision. Both `test` and `evolve` return an unsuccessful status when the change is ineligible. Check the report before continuing. The [runtime contract](../src/agent/harness/README.md) gives example frames, the decision format and recovery commands. Standard-library Rust modules are allowed. Guest builds use Rust 2021 and forbid unsafe code.
+
+### Reading the evidence
+
+Each score pair lists **training matches first and holdout matches second**. The host requires a strict improvement on each split and preservation of previously correct cases. Runtime changes must gain correct runtime decisions on both splits. Advice-only cases from older versions cannot establish an execution gain. The host recompiles and replays the selected version. It also checks retiring cases before the active suite rotates.
+
+| Changed files | Report kind | Experiment |
+| --- | --- | --- |
+| Policy modules with no new optimizer | `direct` | Compare the proposed policy with the active policy. Retain an unchanged optimizer |
+| New examples with a previously accepted optimizer and unchanged Rust sources | `reuse` | Apply the saved optimizer to training misses and replay the resulting policy gain. Discard untested optimizer edits |
+| New or edited `improve.rs` | `recursive` | Compare two generations of the frozen optimizer with two generations allowed to change the optimizer itself |
+
+The recursive experiment starts from identical source and training data. The optimizer receives training misses only. The first proposal must agree across arms. The successor has to run, contribute a retained improvement, beat the frozen control on both splits and reproduce the outcome. An unexecuted final self-edit cannot win. [Evaluation code](../src/agent/harness/trial.rs) and [regression tests](../src/agent/harness/tests.rs) define the contract.
+
+### Verify on a new task
+
+A model that writes its own cases knows their intended answers. A high score can miss a multi-step failure. Use fresh data after activation and check the actual requests, independent results and original records. For example, a cleanup policy can pass static tests but lose its position after a failed command disappears.
+
+1. In a disposable project, create several harmless commands with unique random outputs, a mix of successes and expected failures and a known order. Keep the expected results outside the project.
+2. Ask the agent to run them in order in separate steps. Inspect the working input after a removal. Verify each command against its receipt, including expected failures. Check for missing and duplicate actions.
+3. Restart the service and vary the commands, their number and the failure positions. Verify that progress cleared, the policy remained active and unrelated requests still behave normally.
+4. If the revision hurts real work, restore the previous Git revision. Keep the failed run as evidence when proposing a correction.
+
+A passed experiment demonstrates a specific measured gain. It cannot establish general intelligence, ongoing autonomous self-improvement or reliability across unrelated tasks. In particular, a reviewer can still make mistakes. Use outcome checks and user feedback.
+
+## Recovery and migration
+
+```sh
+kea harness history
+kea harness restore initial
+# Or supply a full earlier revision from history.
+```
+
+A restore appends to history. It takes effect on subsequent requests and leaves project files and the original conversation intact. Older advice-only revisions keep their original dispatch. Their checkout includes a runtime adapter when space permits. Preserve older examples when migrating. If you need to revert to an older application, select a compatible revision or restore the initial one before downgrading.
+
+A usable offline compiler and platform sandbox are required to evaluate or run personal Rust code. See [local tool requirements](desktop.md#local-tools). [Model checks](model-quality.md) can pause new activations independently of these tests.
